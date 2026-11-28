@@ -25,7 +25,16 @@ RETRY_TEMPERATURE = 0.3
 CONTEXT_CHARS = 1200  # Umfang des Vorgängertextes, der als Kontext mitgeschickt wird
 # Wartezeiten (Sekunden) vor den Wiederholungen bei vorübergehenden Verbindungsfehlern (WLAN-Aussetzer, Server beschäftigt)
 CONNECTION_RETRY_DELAYS = (3.0, 10.0, 30.0)
-_TERMINAL_PUNCTUATION = tuple(".!?;:…»«\"”’)。！？」』")
+# „“ und ‚‘ gehören dazu: deutsche Anführungszeichen enden mit “ bzw. ‘
+_TERMINAL_PUNCTUATION = tuple(".!?;:…»«\"“”‘’)。！？」』")
+GROUP_MAX_PARAGRAPHS = 5
+GROUP_MAX_CHARS = 900
+MIN_RATIO_CHARS = 80
+MIN_LENGTH_RATIO = 0.35
+MAX_LENGTH_RATIO = 3.0
+REFERENCE_CHARS = 40
+REPAIRED_PREFIX = "Repariert: "  # Hinweis, der eine erfolgreiche automatische Reparatur meldet (kein offener Mangel)
+_LEGACY_TERMINAL_NOTE = "Übersetzung endet ohne Satzzeichen"  # alter Fehlalarm bei deutschen Anführungszeichen
 
 GlossaryReview = Callable[[dict[str, str]], dict[str, str]]
 
@@ -56,6 +65,68 @@ def build_context(source: str, translation: str, budget: int = CONTEXT_CHARS) ->
         taken += 1
         size += len(paragraph)
     return "\n\n".join(src[-taken:]), "\n\n".join(out[-taken:])
+
+
+def is_open_note(note: str) -> bool:
+    """Offene Hinweise müssen noch geprüft werden (Reparaturmeldungen nicht)."""
+    return not note.startswith(REPAIRED_PREFIX)
+
+
+def _ends_terminal(text: str) -> bool:
+    return text.rstrip().rstrip("*_").endswith(_TERMINAL_PUNCTUATION)
+
+
+def passage_reference(source: str) -> str:
+    """„Anfang …“ bis „… Ende“ eines Textes: Anhaltspunkt, um die Stelle im Original wiederzufinden."""
+    paragraphs = split_paragraphs(remove_image_tokens(source))
+    if not paragraphs:
+        return ""
+
+    def shorten(text: str, start: bool) -> str:
+        text = " ".join(text.split())
+        if len(text) <= REFERENCE_CHARS:
+            return text
+        return text[:REFERENCE_CHARS] + "…" if start else "…" + text[-REFERENCE_CHARS:]
+
+    return f"„{shorten(paragraphs[0], True)}“ … „{shorten(paragraphs[-1], False)}“"
+
+
+def structure_problem(source: str, translation: str) -> str | None:
+    """Zuordnungsfehler: Original und Übersetzung haben nicht gleich viele Absätze (Absätze verschluckt, verschoben
+    oder dazuerfunden). Dann stimmen die Stellen nicht mehr überein, auch wenn die Übersetzung flüssig klingt."""
+    src = split_paragraphs(remove_image_tokens(source))
+    out = split_paragraphs(remove_image_tokens(translation))
+    if not src or len(src) == len(out):
+        return None
+    return f"Absatzzahl weicht ab (Original {len(src)}, Übersetzung {len(out)}) - Original {passage_reference(source)}"
+
+
+def translation_problems(source: str, translation: str) -> list[str]:
+    """Prüft eine fertige Übersetzung gegen ihr Original: leer, Absatzzahl, auffällige Absatzlängen, Satzende."""
+    if not translation.strip():
+        return ["Leere Antwort"]
+    problems: list[str] = []
+    structure = structure_problem(source, translation)
+    if structure:
+        problems.append(structure)
+    else:
+        src = split_paragraphs(remove_image_tokens(source))
+        out = split_paragraphs(remove_image_tokens(translation))
+        for i, (a, b) in enumerate(zip(src, out)):
+            if len(a) >= MIN_RATIO_CHARS and not MIN_LENGTH_RATIO <= len(b) / len(a) <= MAX_LENGTH_RATIO:
+                problems.append(f"Absatz {i + 1} hat eine auffällige Länge (Original {len(a)}, Übersetzung {len(b)} Zeichen)"
+                                f" - Original „{a[:REFERENCE_CHARS]}…“")
+                break
+    if _ends_terminal(source) and not _ends_terminal(translation):
+        problems.append("Übersetzung endet ohne Satzzeichen - evtl. unvollständig")
+    return problems
+
+
+def drop_legacy_notes(notes: list[str], source: str, translation: str) -> list[str]:
+    """Alte Hinweise bereinigen: der frühere „endet ohne Satzzeichen“-Alarm war bei deutschen Anführungszeichen falsch."""
+    if _ends_terminal(source) and not _ends_terminal(translation):
+        return list(notes)
+    return [n for n in notes if not n.startswith(_LEGACY_TERMINAL_NOTE)]
 
 
 def _strip_context_echo(text: str, context_translation: str) -> str:
@@ -146,6 +217,50 @@ class TranslationPipeline:
             log.warning("Abschnitt %d: %s", chunk.index, "; ".join(warnings))
         return ChunkResult(chunk.index, chunk.text, text, warnings)
 
+    def repair_chunk(self, chunk: Chunk, glossary: dict[str, str], context: Context | None = None) -> ChunkResult:
+        """Übersetzt einen Abschnitt neu und sichert die Zuordnung: in kleinen Absatzgruppen, jede Gruppe mit dem
+        Ergebnis der vorigen als Kontext. Stimmt eine Gruppe nicht, wird sie Absatz für Absatz übersetzt."""
+        split = extract_images(chunk.text)
+        if not split.text.strip():
+            return ChunkResult(chunk.index, chunk.text, reinsert_images("", split))
+        text = self._translate_in_groups(split.text, glossary, context)
+        warnings = self._check(split.text, Completion(text, "stop"), relevant_terms(glossary, split.text))
+        if not any(w.startswith("Absatzzahl") for w in warnings):
+            warnings.insert(0, REPAIRED_PREFIX + "Abschnitt in kleinen Gruppen neu übersetzt")
+        return ChunkResult(chunk.index, chunk.text, reinsert_images(restore_headings(split.text, text), split), warnings)
+
+    @staticmethod
+    def _paragraph_groups(paragraphs: list[str]) -> list[list[str]]:
+        groups: list[list[str]] = []
+        size = 0
+        for paragraph in paragraphs:
+            if not groups or len(groups[-1]) >= GROUP_MAX_PARAGRAPHS or size + len(paragraph) > GROUP_MAX_CHARS:
+                groups.append([paragraph])
+                size = len(paragraph)
+            else:
+                groups[-1].append(paragraph)
+                size += len(paragraph)
+        return groups
+
+    def _translate_in_groups(self, text: str, glossary: dict[str, str], context: Context | None) -> str:
+        rolling = context
+        outputs: list[str] = []
+        for group in self._paragraph_groups(split_paragraphs(text)):
+            source = "\n\n".join(group)
+            out = self._generate(source, relevant_terms(glossary, source), rolling, temperature=0.0).text
+            if len(group) > 1 and structure_problem(source, out):
+                # Die Gruppe passt nicht: Absatz für Absatz, dann ist die Zuordnung gesichert
+                single: list[str] = []
+                inner = rolling
+                for paragraph in group:
+                    one = self._generate(paragraph, relevant_terms(glossary, paragraph), inner, temperature=0.0).text
+                    single.append(one)
+                    inner = build_context(paragraph, one) if self.config.use_context else None
+                out = "\n\n".join(single)
+            outputs.append(out)
+            rolling = build_context(source, out) if self.config.use_context else None
+        return "\n\n".join(outputs)
+
     def _translate_text(self, text: str, glossary: dict[str, str], context: Context | None,
                         depth: int, on_delta: Callable[[str], None] | None = None) -> tuple[str, list[str]]:
         terms = relevant_terms(glossary, text)
@@ -165,6 +280,14 @@ class TranslationPipeline:
                     warnings.extend(w for w in part_warnings if w not in warnings)
                 return "\n\n".join(outputs), warnings
 
+        # Absätze verschluckt/verschoben: eine Wiederholung hilft selten, gezielt in kleinen Gruppen neu übersetzen
+        structure = structure_problem(text, completion.text)
+        if structure and completion.finish_reason != "length":
+            repaired = self._translate_in_groups(text, glossary, context)
+            rest = self._check(text, Completion(repaired, "stop"), terms)
+            if any(w.startswith("Absatzzahl") for w in rest):
+                return repaired, rest
+            return repaired, [REPAIRED_PREFIX + structure] + rest
         warnings = self._check(text, completion, terms)
         if warnings and completion.finish_reason != "length":
             retry = self._generate(text, terms, context, temperature=RETRY_TEMPERATURE)
@@ -223,10 +346,7 @@ class TranslationPipeline:
         warnings = []
         if completion.finish_reason == "length":
             warnings.append("Ausgabe abgeschnitten (Token-Limit)")
-        if not completion.text:
-            warnings.append("Leere Antwort")
-        elif source.rstrip().endswith(_TERMINAL_PUNCTUATION) and not completion.text.rstrip().endswith(_TERMINAL_PUNCTUATION):
-            warnings.append("Übersetzung endet ohne Satzzeichen - evtl. unvollständig")
+        warnings.extend(translation_problems(source, completion.text))
         if completion.text:
             warnings.extend(f"Glossar nicht eingehalten: {term} → {terms[term]}"
                             for term in missing_terms(terms, completion.text))

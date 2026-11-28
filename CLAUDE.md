@@ -27,6 +27,13 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   (`translate(on_delta=...)`). Das Endergebnis (Retry, Teilung, `#`-Korrektur, Kontext-Echo entfernt) ersetzt den Streamtext;
   Abbrechen wirkt mitten im Abschnitt, der Rest bleibt stehen und steht in der Hinweisliste. Gegen TranslateGemma in LM Studio geprüft.
   Abschaltbar (Einstellungen → Anzeige).
+- **Prüfung und Reparatur** (`pipeline.translation_problems`, `repair_chunk`): Nach jedem Abschnitt wird die Absatzzahl gegen das Original geprüft
+  (Bildplatzhalter zählen nicht), dazu auffällige Absatzlängen und das Satzende (deutsche Schlussanführung `“` gilt als Schlusszeichen; der
+  frühere Fehlalarm löste jedes Mal einen zweiten Durchlauf aus). Passt die Absatzzahl nicht (Modell verschluckt/verschiebt/erfindet Absätze,
+  am echten Buch bei ca. 5 % der Abschnitte), wird der Abschnitt gezielt in Absatzgruppen (höchstens 5 Absätze/900 Zeichen, Vorgängergruppe als
+  Kontext) neu übersetzt, bei Misserfolg Absatz für Absatz; gelang es, steht „Repariert: …“ (kein offener Mangel, `is_open_note`), sonst bleibt
+  ein Hinweis mit Anhaltspunkt aus dem Original (Anfang/Ende). Die Android-App hat dazu den Knopf „Prüfen und reparieren“ (alle Abschnitte,
+  auch alte), eine Hinweisliste und optional „[PRÜFEN …]“-Marken im Export; **am Desktop fehlen Knopf und Marken noch** (nur die Prüfung im Lauf).
 - **Glossar** (Datei `Begriff: Übersetzung`, Dialog „Glossar…“, `config.glossary_path`) gilt für alle Modelle. Nur Begriffe, die im
   Abschnitt vorkommen, kommen als Satz in den Gemma-Prompt bzw. System-Prompt; fehlt die Übersetzung im Ergebnis, gibt es
   einen Hinweis (und einen Wiederholversuch). TranslateGemma schlägt keine Begriffe vor (kein Chat-Modell), dort pflegt man sie selbst.
@@ -66,7 +73,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 81 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 91 Tests, brauchen keinen LM-Studio-Server
 python main.py
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):

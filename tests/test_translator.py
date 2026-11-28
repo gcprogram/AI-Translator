@@ -310,7 +310,7 @@ def gemma_config():
 
 class PipelineTest(unittest.TestCase):
     def test_gemma_translates_every_chunk(self):
-        client = FakeClient(lambda p, kw: Completion("Übersetzt.", "stop"))
+        client = FakeClient(lambda p, kw: Completion("Übersetzt. " * 40, "stop"))  # Länge wie das Original
         pipe = TranslationPipeline(client, gemma_config())
         chunks = split_into_chunks("Eins. " * 400, 500)
         results = list(pipe.translate(chunks))
