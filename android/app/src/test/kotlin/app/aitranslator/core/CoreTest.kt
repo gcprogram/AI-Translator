@@ -82,13 +82,12 @@ class ChunkingTest {
 class ConfigAndLanguageTest {
     @Test
     fun sanitizedClampsAndFillsDefaults() {
-        val config = Config(ip = "  ", port = "", langTarget = "de-DE", maxChunkChars = 10, translationPrompt = " ").sanitized()
-        assertEquals("1234", config.port)
+        val config = Config(serverUrl = "  ", langTarget = "de-DE", maxChunkChars = 10, translationPrompt = " ").sanitized()
+        assertEquals(DEFAULT_SERVER_URL, config.serverUrl)
         assertEquals("de", config.langTarget)
         assertEquals(MIN_CHUNK_CHARS, config.maxChunkChars)
         assertEquals(DEFAULT_PROMPT, config.translationPrompt)
         assertEquals(MAX_CHUNK_CHARS, Config(maxChunkChars = 10_000_000).sanitized().maxChunkChars)
-        assertTrue(config.ip.isNotBlank())
     }
 
     @Test

@@ -143,12 +143,12 @@ class StoresTest {
     @Test
     fun configRoundTripAndCorruptFallback() {
         val store = ConfigStore(context)
-        store.save(Config(ip = "10.0.0.5", model = "google.translategemma-4b-it", maxChunkChars = 10))
+        store.save(Config(serverUrl = "10.0.0.5:1234", model = "google.translategemma-4b-it", maxChunkChars = 10))
         val loaded = store.load()
-        assertEquals("10.0.0.5", loaded.ip)
+        assertEquals("http://10.0.0.5:1234", loaded.serverUrl)
         assertEquals(500, loaded.maxChunkChars) // wird beim Speichern bereinigt
         context.getSharedPreferences("settings", 0).edit().putString("config", "{kaputt").commit()
-        assertEquals(Config().port, store.load().port)
+        assertEquals(Config().serverUrl, store.load().serverUrl)
         context.getSharedPreferences("settings", 0).edit().clear().commit()
     }
 

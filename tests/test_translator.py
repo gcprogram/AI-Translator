@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from translator.chunking import restore_headings, split_into_chunks
-from translator.config import Config
+from translator.config import Config, normalize_server_url
 from translator.documents import mark_headings, read_document
 from translator.exporters import chapter_level, parse_blocks, save_document
 from translator.glossary import merge_glossary, missing_terms, parse_glossary, relevant_terms
@@ -80,7 +80,28 @@ class ConfigAndLanguageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
             path.write_text("{kaputt", encoding="utf-8")
-            self.assertEqual(Config.load(path).port, "1234")
+            self.assertEqual(Config.load(path).server_url, "http://127.0.0.1:1234")
+
+    def test_old_ip_and_port_become_the_server_url(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"ip": "192.168.0.7", "port": "4321", "model": "m"}), encoding="utf-8")
+            cfg = Config.load(path)
+            self.assertEqual((cfg.server_url, cfg.base_url, cfg.model), ("http://192.168.0.7:4321", "http://192.168.0.7:4321", "m"))
+            cfg.save(path)
+            self.assertNotIn("ip", json.loads(path.read_text(encoding="utf-8")))
+
+    def test_server_url_is_forgiving(self):
+        for text, expected in [("192.168.0.10:1234", "http://192.168.0.10:1234"), ("http://pc:1234/v1/", "http://pc:1234"),
+                               ("  https://server.example/api/v1 ", "https://server.example"), ("", "http://127.0.0.1:1234"),
+                               ("pc.local", "http://pc.local"), ("HTTP://Host:1/V1", "HTTP://Host:1")]:
+            self.assertEqual(normalize_server_url(text), expected, text)
+
+    def test_local_backend_decides_the_model_and_translategemma(self):
+        cfg = Config(model="other", backend="local", local_model="translategemma-4b-it.Q4_K_S.gguf").sanitize()
+        self.assertTrue(cfg.is_local and cfg.is_translategemma)
+        self.assertEqual(cfg.active_model, "translategemma-4b-it.Q4_K_S.gguf")
+        self.assertFalse(Config(model="other", backend="bogus", local_model="translategemma").sanitize().is_translategemma)
 
     def test_legacy_language_codes_are_normalized(self):
         with tempfile.TemporaryDirectory() as tmp:

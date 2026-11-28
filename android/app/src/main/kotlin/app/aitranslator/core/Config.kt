@@ -6,6 +6,23 @@ import kotlinx.serialization.Serializable
 const val BACKEND_LMSTUDIO = "lmstudio"
 const val BACKEND_DEVICE = "device"
 
+const val DEFAULT_SERVER_URL = "http://192.168.0.10:1234"
+
+/**
+ * Server-Adresse aus der Eingabe: "192.168.0.10:1234", "http://pc:1234/v1" oder "https://server.example" werden zu
+ * Schema + Host (+ Port) ohne Schrägstrich und ohne /v1 am Ende (das hängt der Client selbst an).
+ */
+fun normalizeServerUrl(text: String): String {
+    var url = text.trim()
+    if (url.isEmpty()) return DEFAULT_SERVER_URL
+    if ("://" !in url) url = "http://$url"
+    url = url.trimEnd('/')
+    for (suffix in listOf("/api/v1", "/v1")) {
+        if (url.lowercase().endsWith(suffix)) url = url.dropLast(suffix.length).trimEnd('/')
+    }
+    return url
+}
+
 const val MIN_CHUNK_CHARS = 500
 const val MAX_CHUNK_CHARS = 20000
 const val DEFAULT_CHUNK_CHARS = 3500
@@ -17,8 +34,10 @@ const val DEFAULT_PROMPT = "Translate the following text from {source} to {targe
 /** Einstellungen. Unvollständige oder kaputte Werte führen nie zum Absturz, sondern zu Defaults ([sanitized]). */
 @Serializable
 data class Config(
-    val ip: String = "192.168.0.10",
-    val port: String = "1234",
+    val serverUrl: String = DEFAULT_SERVER_URL,
+    /** Frühere Fassung: IP und Port getrennt. [sanitized] übernimmt sie in [serverUrl] und leert sie. */
+    val ip: String = "",
+    val port: String = "",
     val apiKey: String = "",
     val model: String = "",
     val models: List<String> = emptyList(),
@@ -34,7 +53,7 @@ data class Config(
     val deviceModelUri: String = "",
     val deviceModelName: String = "",
 ) {
-    val baseUrl: String get() = "http://$ip:$port"
+    val baseUrl: String get() = normalizeServerUrl(serverUrl)
     val isOnDevice: Boolean get() = backend == BACKEND_DEVICE
 
     /** Modellname des aktiven Backends; daran erkennt die Pipeline TranslateGemma. */
@@ -45,8 +64,9 @@ data class Config(
     val isTranslateGemma: Boolean get() = "translategemma" in activeModel.lowercase()
 
     fun sanitized(): Config = copy(
-        ip = ip.trim().ifEmpty { "192.168.0.10" },
-        port = port.trim().ifEmpty { "1234" },
+        serverUrl = normalizeServerUrl(if (ip.isNotBlank()) "http://${ip.trim()}:${port.trim().ifEmpty { "1234" }}" else serverUrl),
+        ip = "",
+        port = "",
         langSource = Languages.normalizeCode(langSource).ifEmpty { "en" },
         langTarget = Languages.normalizeCode(langTarget).ifEmpty { "de" },
         maxChunkChars = maxChunkChars.coerceIn(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS),

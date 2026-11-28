@@ -21,17 +21,37 @@ DEFAULT_PROMPT = (
     "Output only the translation, without comments. Preserve Markdown formatting."
 )
 
+DEFAULT_SERVER_URL = "http://127.0.0.1:1234"
+BACKEND_SERVER = "server"  # LM Studio oder ein anderer OpenAI-kompatibler Server im Netz
+BACKEND_LOCAL = "local"  # Modell aus dem Ordner models/, ausgeführt von llama-server (translator/engine.py)
+
 MIN_CHUNK_CHARS = 500
 MAX_CHUNK_CHARS = 20000
 
 
+def normalize_server_url(text: str) -> str:
+    """Server-Adresse aus der Eingabe: "192.168.0.10:1234", "http://pc:1234/v1" oder "https://server.example" werden zu
+    Schema + Host (+ Port) ohne Schrägstrich und ohne /v1 am Ende (das hängt der Client selbst an)."""
+    url = str(text or "").strip()
+    if not url:
+        return DEFAULT_SERVER_URL
+    if "://" not in url:
+        url = "http://" + url
+    url = url.rstrip("/")
+    for suffix in ("/api/v1", "/v1"):
+        if url.lower().endswith(suffix):
+            url = url[: -len(suffix)].rstrip("/")
+    return url
+
+
 @dataclass
 class Config:
-    ip: str = "127.0.0.1"
-    port: str = "1234"
+    server_url: str = DEFAULT_SERVER_URL
     api_key: str = ""
     model: str = ""
     models: list[str] = field(default_factory=list)
+    backend: str = BACKEND_SERVER
+    local_model: str = ""  # Dateiname im Ordner models/ (bei backend == "local")
     lang_source: str = "en"
     lang_target: str = "de"
     translation_prompt: str = DEFAULT_PROMPT
@@ -42,15 +62,25 @@ class Config:
 
     @property
     def base_url(self) -> str:
-        return f"http://{self.ip}:{self.port}"
+        return normalize_server_url(self.server_url)
+
+    @property
+    def is_local(self) -> bool:
+        return self.backend == BACKEND_LOCAL
+
+    @property
+    def active_model(self) -> str:
+        """Modellname des aktiven Backends; daran erkennt die Pipeline TranslateGemma."""
+        return self.local_model if self.is_local else self.model
 
     @property
     def is_translategemma(self) -> bool:
-        return "translategemma" in self.model.lower()
+        return "translategemma" in self.active_model.lower()
 
     def sanitize(self) -> "Config":
-        self.ip = str(self.ip).strip() or "127.0.0.1"
-        self.port = str(self.port).strip() or "1234"
+        self.server_url = normalize_server_url(self.server_url)
+        self.backend = BACKEND_LOCAL if self.backend == BACKEND_LOCAL else BACKEND_SERVER
+        self.local_model = str(self.local_model or "").strip()
         self.lang_source = normalize_code(str(self.lang_source)) or "en"
         self.lang_target = normalize_code(str(self.lang_target)) or "de"
         try:
@@ -79,6 +109,8 @@ class Config:
         except (OSError, ValueError) as exc:
             log.error("Konfiguration %s nicht lesbar (%s) - verwende Defaults.", path, exc)
             return cls()
+        if "server_url" not in data and ("ip" in data or "port" in data):  # frühere Fassung: IP und Port getrennt
+            data["server_url"] = f"http://{str(data.get('ip') or '127.0.0.1').strip()}:{str(data.get('port') or '1234').strip()}"
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in known}).sanitize()
 

@@ -8,7 +8,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.aitranslator.core.BACKEND_DEVICE
 import app.aitranslator.core.Chunk
+import app.aitranslator.core.ModelEntry
+import app.aitranslator.core.checkFreeSpace
+import app.aitranslator.core.downloadFile
+import app.aitranslator.core.normalizeServerUrl
 import app.aitranslator.TranslationService
 import app.aitranslator.core.CONNECTION_RETRY_DELAYS_MS
 import app.aitranslator.core.Config
@@ -75,7 +80,13 @@ data class UiState(
     val pending: List<Chunk> = emptyList(),
     /** Letzter Fehler im Wortlaut; bleibt stehen (und gespeichert), bis fortgesetzt oder neu begonnen wird. */
     val error: String? = null,
+    /** Läuft gerade ein Modell-Download? */
+    val download: DownloadUi? = null,
+    /** Zählt hoch, wenn sich die Modelldateien auf dem Gerät ändern (Liste in den Einstellungen neu lesen). */
+    val modelsVersion: Int = 0,
 )
+
+data class DownloadUi(val id: String, val title: String, val done: Long, val total: Long)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val configStore = ConfigStore(application)
@@ -126,11 +137,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLanguages(source: String, target: String) = saveConfig(_state.value.config.copy(langSource = source, langTarget = target))
 
-    fun loadModels(ip: String, port: String, apiKey: String) {
+    fun loadModels(url: String, apiKey: String) {
         _state.update { it.copy(modelsLoading = true, status = "Lade Modellliste…") }
         viewModelScope.launch {
             try {
-                val models = LmStudioBackend("http://${ip.trim()}:${port.trim()}", apiKey).listModels()
+                val models = LmStudioBackend(normalizeServerUrl(url), apiKey).listModels()
                 val current = _state.value.config
                 saveConfig(current.copy(models = models, model = current.model.ifEmpty { models.firstOrNull().orEmpty() }))
                 _state.update { it.copy(status = "${models.size} Modelle geladen") }
@@ -144,6 +155,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Modelle auf dem Gerät ----------------------------------------------------------------------
+
+    private var downloadJob: Job? = null
+
+    /** Ordner der heruntergeladenen Modelle (app-eigener Speicher, keine Berechtigung nötig, wird mit der App gelöscht). */
+    fun modelsDir(): File = getApplication<Application>().getExternalFilesDir("models") ?: File(getApplication<Application>().filesDir, "models")
+
+    fun localModels(): List<File> = modelsDir().listFiles { f -> f.name.endsWith(".gguf") && "mmproj" !in f.name.lowercase() }.orEmpty().sortedBy { it.name }
+
+    fun hasPartialDownload(entry: ModelEntry): Boolean = File(modelsDir(), entry.filename + ".part").exists()
+
+    /** Lädt ein Modell aus dem Katalog; danach wird es gleich als Modell auf dem Gerät gewählt. */
+    fun downloadModel(entry: ModelEntry) {
+        val s = _state.value
+        if (s.running || s.download != null) return
+        val dest = File(modelsDir(), entry.filename)
+        downloadJob = viewModelScope.launch {
+            _state.update { it.copy(download = DownloadUi(entry.id, entry.title, 0, entry.bytes)) }
+            TranslationService.start(getApplication()) // Vordergrunddienst: der Download läuft auch bei gesperrtem Bildschirm weiter
+            try {
+                checkFreeSpace(modelsDir(), entry.bytes)
+                var lastPercent = -1
+                downloadFile(entry.url, dest, entry.bytes) { done, total ->
+                    _state.update { it.copy(download = DownloadUi(entry.id, entry.title, done, total)) }
+                    val percent = if (total > 0) (done * 100 / total).toInt() else -1
+                    if (percent != lastPercent) {
+                        lastPercent = percent
+                        TranslationService.update(getApplication(), "${entry.title}: Download", percent.takeIf { it >= 0 })
+                    }
+                }
+                chooseDeviceModel(dest)
+                _state.update { it.copy(message = "${entry.title} ist geladen und als Modell auf dem Gerät gewählt.") }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(message = "Download abgebrochen. „Fortsetzen“ macht später dort weiter.") }
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = e.message ?: e.toString()) }
+            } finally {
+                TranslationService.stop(getApplication())
+                _state.update { it.copy(download = null, modelsVersion = it.modelsVersion + 1) }
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        downloadJob?.cancel()
+    }
+
+    /** Wählt eine heruntergeladene Datei als Modell auf dem Gerät (und schaltet auf „Modell auf dem Gerät“). */
+    fun chooseDeviceModel(file: File) {
+        saveConfig(_state.value.config.copy(backend = BACKEND_DEVICE, deviceModelUri = Uri.fromFile(file).toString(), deviceModelName = file.name))
+    }
+
+    fun deleteModel(file: File) {
+        if (_state.value.download != null) return
+        val config = _state.value.config
+        if (config.deviceModelUri == Uri.fromFile(file).toString()) saveConfig(config.copy(deviceModelUri = "", deviceModelName = ""))
+        file.delete()
+        File(file.path + ".part").delete()
+        _state.update { it.copy(modelsVersion = it.modelsVersion + 1) }
+    }
+
     fun showMessage(text: String) = _state.update { it.copy(message = text) }
 
     fun consumeMessage() = _state.update { it.copy(message = null) }
@@ -152,6 +225,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun translateDocument(uri: Uri) {
         if (_state.value.running) return
+        if (_state.value.download != null) {
+            _state.update { it.copy(message = "Es läuft gerade ein Download. Bitte warten oder ihn in den Einstellungen abbrechen.") }
+            return
+        }
         val config = _state.value.config
         if (!config.isConfigured) {
             _state.update { it.copy(message = "Bitte zuerst in den Einstellungen ein Modell wählen.") }

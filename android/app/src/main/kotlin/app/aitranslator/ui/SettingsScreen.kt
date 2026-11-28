@@ -16,6 +16,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -50,14 +52,15 @@ import app.aitranslator.core.BACKEND_DEVICE
 import app.aitranslator.core.BACKEND_LMSTUDIO
 import app.aitranslator.core.MAX_CHUNK_CHARS
 import app.aitranslator.core.MIN_CHUNK_CHARS
+import app.aitranslator.core.ModelCatalog
+import java.io.File
 import app.aitranslator.ondevice.OnDeviceBackend
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostState, onBack: () -> Unit) {
     val config = state.config
-    var ip by remember { mutableStateOf(config.ip) }
-    var port by remember { mutableStateOf(config.port) }
+    var serverUrl by remember { mutableStateOf(config.serverUrl) }
     var apiKey by remember { mutableStateOf(config.apiKey) }
     var model by remember { mutableStateOf(config.model) }
     var chunk by remember { mutableStateOf(config.maxChunkChars.toString()) }
@@ -80,6 +83,14 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
 
     // "Modelle laden" wählt bei leerem Feld das erste Modell; die lokale Eingabe muss das übernehmen
     LaunchedEffect(config.model) { if (model.isBlank()) model = config.model }
+    // Ein fertiger Download wählt das Modell selbst (und schaltet auf „Modell auf dem Gerät“)
+    LaunchedEffect(config.deviceModelUri, config.backend) {
+        if (config.backend == BACKEND_DEVICE && config.deviceModelUri != deviceUri) {
+            backend = config.backend
+            deviceUri = config.deviceModelUri
+            deviceName = config.deviceModelName
+        }
+    }
 
     fun save() {
         val chars = chunk.toIntOrNull()
@@ -94,7 +105,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
         vm.saveConfig(
             vm.state.value.config.copy(
                 backend = backend, deviceModelUri = deviceUri, deviceModelName = deviceName,
-                ip = ip, port = port, apiKey = apiKey, model = model.trim(), maxChunkChars = chars,
+                serverUrl = serverUrl, apiKey = apiKey, model = model.trim(), maxChunkChars = chars,
                 stream = stream, useContext = useContext, translationPrompt = prompt,
             ),
         )
@@ -118,10 +129,10 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
             BackendChoice("LM Studio im Netzwerk (schnell, braucht den PC)", backend == BACKEND_LMSTUDIO) { backend = BACKEND_LMSTUDIO }
             BackendChoice("Modell auf dem Gerät (offline, langsamer)", backend == BACKEND_DEVICE) { backend = BACKEND_DEVICE }
             if (backend == BACKEND_LMSTUDIO) {
-            OutlinedTextField(ip, { ip = it }, label = { Text("IP-Adresse des PCs") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(
-                port, { port = it }, label = { Text("Port") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                serverUrl, { serverUrl = it }, label = { Text("Adresse des Servers (URL)") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                supportingText = { Text("z. B. http://192.168.0.10:1234 – Port und /v1 sind egal") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             OutlinedTextField(
                 apiKey, { apiKey = it }, label = { Text("API-Schlüssel (LM Studio: Developer-Einstellungen)") }, singleLine = true,
@@ -148,19 +159,20 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
                     }
                 }
             }
-            OutlinedButton(onClick = { vm.loadModels(ip, port, apiKey) }, enabled = !state.modelsLoading) {
+            OutlinedButton(onClick = { vm.loadModels(serverUrl, apiKey) }, enabled = !state.modelsLoading) {
                 Text(if (state.modelsLoading) "Lade…" else "Modelle laden")
             }
             } else {
                 Text(
-                    "TranslateGemma als GGUF-Datei (z. B. google.translategemma-4b-it.Q4_K_S.gguf, etwa 2,4 GB) wählen. Die Datei wird " +
-                        "nicht kopiert, sondern direkt von ihrem Ort gelesen. Das Modell braucht rund 3 GB freien Arbeitsspeicher, " +
-                        "und die Übersetzung dauert auf dem Handy deutlich länger als am PC.",
+                    "Das Modell läuft komplett auf dem Handy, ohne PC und ohne Internet. Es braucht rund 3 GB freien Arbeitsspeicher, " +
+                        "und die Übersetzung dauert deutlich länger als am PC. Schließe vorher andere Apps.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                DeviceModels(state, vm, deviceUri) { file -> deviceUri = Uri.fromFile(file).toString(); deviceName = file.name }
+                Text("Oder eine eigene Datei:", style = MaterialTheme.typography.labelLarge)
                 OutlinedButton(onClick = { modelPicker.launch(arrayOf("*/*")) }) { Text("Modelldatei wählen…") }
                 Text(
-                    if (deviceName.isBlank()) "Noch keine Datei gewählt." else deviceName,
+                    if (deviceName.isBlank()) "Noch keine Datei gewählt." else "Gewählt: $deviceName",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (deviceName.isNotBlank() && "translategemma" !in deviceName.lowercase()) {
@@ -182,6 +194,49 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
                 modifier = Modifier.fillMaxWidth(),
             )
             Button(onClick = ::save, modifier = Modifier.fillMaxWidth()) { Text("Speichern") }
+        }
+    }
+}
+
+/** Modelle zum Herunterladen (Katalog) und die schon vorhandenen Dateien im Modellordner der App, eine davon wählbar. */
+@Composable
+private fun DeviceModels(state: UiState, vm: MainViewModel, selectedUri: String, onChoose: (File) -> Unit) {
+    val files = remember(state.modelsVersion) { vm.localModels() }
+    Text("Modelle zum Herunterladen", style = MaterialTheme.typography.labelLarge)
+    ModelCatalog.forPhone.forEach { entry ->
+        val file = File(vm.modelsDir(), entry.filename)
+        val have = file.exists() && state.download?.id != entry.id
+        val partial = remember(state.modelsVersion, state.download) { vm.hasPartialDownload(entry) }
+        val downloading = state.download?.takeIf { it.id == entry.id }
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${entry.title} (%.1f GB)".format(entry.bytes / 1e9), style = MaterialTheme.typography.titleSmall)
+                Text(entry.note, style = MaterialTheme.typography.bodySmall)
+                if (downloading != null) {
+                    LinearProgressIndicator(progress = { if (downloading.total > 0) downloading.done.toFloat() / downloading.total else 0f }, modifier = Modifier.fillMaxWidth())
+                    Text("%.0f von %.0f MB".format(downloading.done / 1e6, downloading.total / 1e6), style = MaterialTheme.typography.bodySmall)
+                    OutlinedButton(onClick = vm::cancelDownload) { Text("Abbrechen") }
+                } else if (have) {
+                    Text(if (selectedUri == Uri.fromFile(file).toString()) "Geladen und gewählt" else "Geladen", style = MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { onChoose(file) }) { Text("Wählen") }
+                        TextButton(onClick = { vm.deleteModel(file) }) { Text("Löschen") }
+                    }
+                } else {
+                    Button(onClick = { vm.downloadModel(entry) }, enabled = state.download == null && !state.running) { Text(if (partial) "Fortsetzen" else "Laden") }
+                }
+            }
+        }
+    }
+    val others = files.filter { f -> ModelCatalog.forPhone.none { it.filename == f.name } }
+    if (others.isNotEmpty()) {
+        Text("Weitere Dateien im Modellordner", style = MaterialTheme.typography.labelLarge)
+        others.forEach { file ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = selectedUri == Uri.fromFile(file).toString(), onClick = { onChoose(file) })
+                Text(file.name, Modifier.weight(1f))
+                TextButton(onClick = { vm.deleteModel(file) }) { Text("Löschen") }
+            }
         }
     }
 }

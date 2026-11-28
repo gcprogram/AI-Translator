@@ -1,7 +1,7 @@
 # AI-Translator
 
-Offline-Übersetzer für Dokumente (TXT, MD, PDF, DOCX, EPUB) mit einem lokalen Modell über LM Studio
-(oder einen anderen OpenAI-kompatiblen Server). Ausgelegt auf `google.translategemma-4b-it`.
+Offline-Übersetzer für Dokumente (TXT, MD, PDF, DOCX, EPUB) mit einem Modell auf dem eigenen Rechner (wird von der App geladen, LM Studio
+ist nicht nötig) oder über LM Studio bzw. einen anderen OpenAI-kompatiblen Server. Ausgelegt auf TranslateGemma.
 
 ## Start
 
@@ -12,7 +12,11 @@ pip install -r requirements.txt
 python main.py
 ```
 
-In den Einstellungen IP, Port und API-Schlüssel (LM Studio verlangt einen Token: Developer-Einstellungen) eintragen, „Modelle laden“, Modell wählen.
+Einstellungen → **Lokal**: „Modelle herunterladen…“ lädt das Programm llama-server (ca. 25 MB, von GitHub) und ein Modell
+(TranslateGemma 4B, 2,4 GB, oder 12B, 6,9 GB mit 16 GB Arbeitsspeicher; von Hugging Face) in die Ordner `engine/` und `models/` neben dem Programm; der
+Download lässt sich abbrechen und später fortsetzen. Beim ersten Übersetzen startet das Programm llama-server selbst.
+Oder **Server**: Adresse (URL, z. B. `http://192.168.0.10:1234`, Port und `/v1` sind egal) und API-Schlüssel (LM Studio verlangt einen Token:
+Developer-Einstellungen) eintragen, „Modelle vom Server laden“, Modell wählen.
 Dann „Datei übersetzen…“. Links steht das Original, rechts die Übersetzung; sie erscheint beim Entstehen (Streaming, in den Einstellungen abschaltbar) und ist
 frei bearbeitbar (Strg+Z, Suchen/Ersetzen mit Strg+F). Der Abschnitt, in dem der Cursor steht, ist links gelb hinterlegt;
 Warnungen stehen in der Hinweisliste (Doppelklick springt hin). „Ergebnis speichern…“ exportiert den Text aus dem rechten Feld.
@@ -59,8 +63,8 @@ TXT, MD, DOCX, PDF und EPUB. Die Kernlogik ist aus dem Python-Programm nach Kotl
 Es gibt zwei Wege zu übersetzen (Einstellungen → „Wo soll übersetzt werden?“):
 
 - **LM Studio im Netzwerk**: schnell, braucht den PC.
-- **Modell auf dem Gerät**: offline, TranslateGemma läuft mit llama.cpp direkt auf dem Handy. Die `.gguf`-Datei (z. B. 
-  `google.translategemma-4b-it.Q4_K_S.gguf`, 2,4 GB) wird im Dateiwähler gewählt und **nicht kopiert**, sondern direkt gelesen. Gemessen auf
+- **Modell auf dem Gerät**: offline, TranslateGemma läuft mit llama.cpp direkt auf dem Handy. Die App lädt das Modell selbst (Einstellungen → „Laden“,
+  TranslateGemma 4B, 2,4 GB, in den app-eigenen Speicher); eine eigene `.gguf`-Datei lässt sich weiter im Dateiwähler wählen und wird dann **nicht kopiert**, sondern direkt gelesen. Gemessen auf
   einem Galaxy S21: Prompt 17 Token/s, Antwort 3,9 Token/s, also grob 5 Minuten je 3500-Zeichen-Abschnitt (ein Buch mit 50 Abschnitten
   braucht Stunden; die Restzeit-Schätzung zeigt es). Das Modell braucht rund 3 GB Arbeitsspeicher und wird nach jedem Lauf wieder freigegeben.
   Andere Apps vorher zu schließen hilft, sonst beendet Android die App bei Speichermangel (dann „Fortsetzen“).
@@ -68,7 +72,7 @@ Es gibt zwei Wege zu übersetzen (Einstellungen → „Wo soll übersetzt werden
   (lädt die feste Version b12164 nach `android/third_party`, nicht im Repo). Ohne den Ordner, oder mit `-PnoNative`, baut die App ohne dieses Backend.
 
 Beim Netzwerk-Backend ist das Handy der **Client** für LM Studio auf dem PC: in LM Studio „Im lokalen Netzwerk bereitstellen“ aktivieren (und ggf. die
-Firewall für den Port freigeben), in der App die IP des PCs, Port und API-Schlüssel eintragen, „Modelle laden“. Im Emulator ist der
+Firewall für den Port freigeben), in der App die Adresse des PCs (URL, z. B. `http://192.168.0.10:1234`) und den API-Schlüssel eintragen, „Modelle laden“. Im Emulator ist der
 PC unter `10.0.2.2` erreichbar. `LlmBackend` ist die Schnittstelle, hinter der beide Backends stehen.
 
 Für lange Bücher auf dem Handy:

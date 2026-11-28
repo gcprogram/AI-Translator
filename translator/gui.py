@@ -10,9 +10,10 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .chunking import Chunk, split_into_chunks
-from .config import Config
+from .config import APP_DIR, BACKEND_LOCAL, BACKEND_SERVER, Config, normalize_server_url
 from .documents import SUPPORTED_EXTENSIONS, read_document
-from .dialogs import FindReplaceDialog, GlossaryDialog
+from .dialogs import FindReplaceDialog, GlossaryDialog, ModelDialog
+from .engine import LocalServer, engine_exe, local_models, model_path
 from .eta import eta_text
 from .exporters import SAVE_FILETYPES, save_document
 from .glossary import format_glossary, parse_glossary
@@ -35,6 +36,7 @@ class TranslatorApp:
         self.worker: threading.Thread | None = None
         self.settings_win: tk.Toplevel | None = None
         self.model_combo: ttk.Combobox | None = None
+        self.local = LocalServer(log_path=APP_DIR / "llama-server.log")  # llama-server für lokale Modelle, startet erst bei Bedarf
 
         self.sections: list[int] = []  # Abschnittsnummern in Reihenfolge; Marke 'sec<n>' in beiden Textfeldern
         self.warning_sections: list[int] = []  # Abschnitt je Zeile der Hinweisliste
@@ -147,7 +149,7 @@ class TranslatorApp:
         path = filedialog.askopenfilename(filetypes=[("Dokumente", patterns)])
         if not path:
             return
-        if not self.config.model:
+        if not self.config.active_model:
             messagebox.showwarning("Kein Modell", "Bitte zuerst in den Einstellungen ein Modell wählen.")
             return
         if self._has_unsaved() and not messagebox.askyesno(
@@ -177,8 +179,12 @@ class TranslatorApp:
         self.status.set("Setze fort…")
         self.worker = threading.Thread(
             target=self._guarded, daemon=True,
-            args=(self._translate_pending, self._make_pipeline(config), config, list(self.pending), self.glossary, self.total, context))
+            args=(self._resume_work, config, list(self.pending), self.glossary, self.total, context))
         self.worker.start()
+
+    def _resume_work(self, config: Config, chunks: list[Chunk], glossary: dict[str, str], total: int, context) -> None:
+        run = self._prepare(config)
+        self._translate_pending(self._make_pipeline(run), run, chunks, glossary, total, context)
 
     def _set_running(self, running: bool) -> None:
         self.open_btn.configure(state=tk.DISABLED if running else tk.NORMAL)
@@ -194,6 +200,7 @@ class TranslatorApp:
                 "Ungespeichert", "Die Übersetzung ist nicht gespeichert. Programm trotzdem beenden?"):
             return
         self.cancel.set()
+        self.local.stop()
         self.root.destroy()
 
     def open_glossary(self) -> None:
@@ -296,7 +303,7 @@ class TranslatorApp:
         self.progress.configure(value=len(data.sections) * 100 / max(1, self.total))
         self.status.set(f"Sitzung geladen: {len(data.sections)} Abschnitte fertig, {len(self.pending)} offen („Fortsetzen“).")
         self._set_running(False)
-        if self.pending and not self.config.model:
+        if self.pending and not self.config.active_model:
             messagebox.showwarning("Kein Modell", "Zum Fortsetzen bitte in den Einstellungen ein Modell wählen.")
 
     # --- Abschnitte in den Textfeldern -------------------------------------------------------
@@ -372,7 +379,22 @@ class TranslatorApp:
             log.exception("Pipeline-Fehler")
             self._emit("error", str(exc))
 
+    def _prepare(self, config: Config) -> Config:
+        """Bei einem lokalen Modell: llama-server starten (falls nötig) und die Einstellungen auf dessen Adresse stellen.
+        Läuft im Worker-Thread, das Laden eines großen Modells dauert."""
+        if not config.is_local:
+            return config
+        exe = engine_exe()
+        if exe is None:
+            raise ValueError("Das Programm llama-server fehlt. Einstellungen → „Modelle herunterladen…“.")
+        path = model_path(config.local_model)
+        if not config.local_model or not path.is_file():
+            raise ValueError(f"Das lokale Modell „{config.local_model}“ fehlt. Einstellungen → „Modelle herunterladen…“.")
+        url = self.local.ensure(exe, path, self.cancel, on_status=lambda text: self._emit("status", text))
+        return dataclasses.replace(config, server_url=url, model=config.local_model, api_key="")
+
     def _load_and_translate(self, path: str, config: Config) -> None:
+        config = self._prepare(config)
         self._emit("status", "Extrahiere Text…")
         text = read_document(path, self.images)
         if not text:
@@ -545,35 +567,72 @@ class TranslatorApp:
             return
         win = self.settings_win = tk.Toplevel(self.root)
         win.title("Einstellungen")
-        win.columnconfigure(1, weight=1)
+        win.columnconfigure(0, weight=1)
         cfg = self.config
 
-        def row(label: str, r: int, widget: tk.Widget) -> None:
-            ttk.Label(win, text=label).grid(row=r, column=0, sticky="nw", padx=10, pady=5)
+        def row(parent: tk.Misc, label: str, r: int, widget: tk.Widget) -> None:
+            ttk.Label(parent, text=label).grid(row=r, column=0, sticky="nw", padx=10, pady=5)
             widget.grid(row=r, column=1, sticky="we", padx=10, pady=5)
 
-        ip = ttk.Entry(win); ip.insert(0, cfg.ip)
-        port = ttk.Entry(win); port.insert(0, cfg.port)
-        key = ttk.Entry(win, show="*"); key.insert(0, cfg.api_key)
-        model = self.model_combo = ttk.Combobox(win, values=cfg.models)
+        backend = tk.StringVar(value=cfg.backend)
+        source = ttk.Frame(win)
+        source.grid(row=0, column=0, sticky="we", padx=10, pady=(10, 0))
+        ttk.Radiobutton(source, text="Lokal: Modell auf diesem Rechner (ohne LM Studio)", value=BACKEND_LOCAL, variable=backend,
+                        command=lambda: show_backend()).pack(anchor="w")
+        ttk.Radiobutton(source, text="Server: LM Studio oder ein anderer OpenAI-kompatibler Server", value=BACKEND_SERVER, variable=backend,
+                        command=lambda: show_backend()).pack(anchor="w")
+
+        # --- Server ---
+        server = ttk.Frame(win)
+        server.columnconfigure(1, weight=1)
+        url = ttk.Entry(server, width=44); url.insert(0, cfg.server_url)
+        key = ttk.Entry(server, show="*"); key.insert(0, cfg.api_key)
+        model = self.model_combo = ttk.Combobox(server, values=cfg.models)
         model.set(cfg.model)
-        chunk = ttk.Entry(win); chunk.insert(0, str(cfg.max_chunk_chars))
+        row(server, "Adresse (URL):", 0, url)
+        ttk.Label(server, text="z. B. http://192.168.0.10:1234 – Port und /v1 sind egal", foreground="gray").grid(row=1, column=1, sticky="w", padx=10)
+        row(server, "API-Schlüssel:", 2, key)
+        row(server, "Modell:", 3, model)
+        ttk.Button(server, text="Modelle vom Server laden", command=lambda: load_models()).grid(row=4, column=1, sticky="w", padx=10, pady=5)
+
+        # --- Lokal ---
+        local = ttk.Frame(win)
+        local.columnconfigure(1, weight=1)
+        local_model = ttk.Combobox(local, values=local_models(), state="readonly")
+        local_model.set(cfg.local_model if cfg.local_model in local_models() else "")
+        row(local, "Modell:", 0, local_model)
+        ttk.Button(local, text="Modelle herunterladen…", command=lambda: ModelDialog(win, refresh_local)).grid(row=1, column=1, sticky="w", padx=10, pady=5)
+        engine_text = tk.StringVar()
+        ttk.Label(local, textvariable=engine_text, foreground="gray", wraplength=420).grid(row=2, column=0, columnspan=2, sticky="w", padx=10)
+
+        def refresh_local() -> None:
+            names = local_models()
+            local_model.configure(values=names)
+            if local_model.get() not in names:
+                local_model.set(names[0] if names else "")
+            engine_text.set("" if engine_exe() else "Zum Übersetzen fehlt noch das Programm llama-server – „Modelle herunterladen…“ lädt es mit.")
+
+        def show_backend() -> None:
+            (local if backend.get() == BACKEND_LOCAL else server).grid(row=1, column=0, sticky="we")
+            (server if backend.get() == BACKEND_LOCAL else local).grid_remove()
+
+        # --- Gemeinsames ---
+        common = ttk.Frame(win)
+        common.grid(row=2, column=0, sticky="we")
+        common.columnconfigure(1, weight=1)
+        chunk = ttk.Entry(common); chunk.insert(0, str(cfg.max_chunk_chars))
         stream = tk.BooleanVar(value=cfg.stream)
-        stream_box = ttk.Checkbutton(win, text="Übersetzung beim Entstehen anzeigen", variable=stream)
+        stream_box = ttk.Checkbutton(common, text="Übersetzung beim Entstehen anzeigen", variable=stream)
         use_context = tk.BooleanVar(value=cfg.use_context)
-        context = ttk.Checkbutton(win, text="Vorgängerabschnitt als Kontext mitsenden", variable=use_context)
-        prompt = tk.Text(win, height=5, width=48, wrap=tk.WORD); prompt.insert("1.0", cfg.translation_prompt)
-        row("IP-Adresse:", 0, ip)
-        row("Port:", 1, port)
-        row("API-Schlüssel:", 2, key)
-        row("Modell:", 3, model)
-        row("Teilstücklänge (Zeichen):", 4, chunk)
-        row("Kontext:", 5, context)
-        row("Anzeige:", 6, stream_box)
-        row("Prompt (nicht TranslateGemma):", 7, prompt)
+        context = ttk.Checkbutton(common, text="Vorgängerabschnitt als Kontext mitsenden", variable=use_context)
+        prompt = tk.Text(common, height=5, width=48, wrap=tk.WORD); prompt.insert("1.0", cfg.translation_prompt)
+        row(common, "Teilstücklänge (Zeichen):", 0, chunk)
+        row(common, "Kontext:", 1, context)
+        row(common, "Anzeige:", 2, stream_box)
+        row(common, "Prompt (nicht TranslateGemma):", 3, prompt)
 
         def load_models() -> None:
-            client = LLMClient(f"http://{ip.get().strip()}:{port.get().strip()}", key.get())
+            client = LLMClient(normalize_server_url(url.get()), key.get())
 
             def work() -> None:
                 try:
@@ -590,7 +649,11 @@ class TranslatorApp:
             except ValueError:
                 messagebox.showerror("Ungültiger Wert", "Teilstücklänge muss eine ganze Zahl sein.", parent=win)
                 return
-            cfg.ip, cfg.port, cfg.api_key = ip.get(), port.get(), key.get()
+            if backend.get() == BACKEND_LOCAL and not local_model.get():
+                messagebox.showwarning("Kein Modell", "Bitte ein lokales Modell herunterladen und wählen.", parent=win)
+                return
+            cfg.backend, cfg.local_model = backend.get(), local_model.get()
+            cfg.server_url, cfg.api_key = url.get(), key.get()
             cfg.model, cfg.max_chunk_chars = model.get().strip(), chars
             cfg.stream, cfg.use_context = stream.get(), use_context.get()
             cfg.translation_prompt = prompt.get("1.0", tk.END).strip()
@@ -598,10 +661,11 @@ class TranslatorApp:
             win.destroy()
 
         buttons = ttk.Frame(win)
-        buttons.grid(row=8, column=0, columnspan=2, pady=15)
-        ttk.Button(buttons, text="Modelle laden", command=load_models).pack(side=tk.LEFT, padx=5)
+        buttons.grid(row=3, column=0, pady=15)
         ttk.Button(buttons, text="Speichern", command=save).pack(side=tk.LEFT, padx=5)
         ttk.Button(buttons, text="Schließen", command=win.destroy).pack(side=tk.LEFT, padx=5)
+        refresh_local()
+        show_backend()
 
 
 def run() -> None:

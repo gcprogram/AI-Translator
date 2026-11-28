@@ -1,6 +1,8 @@
-"""Hilfsdialoge der GUI: Glossar-Editor und Suchen/Ersetzen im Übersetzungstext."""
+"""Hilfsdialoge der GUI: Glossar-Editor, Suchen/Ersetzen im Übersetzungstext, Modelle herunterladen."""
 from __future__ import annotations
 
+import queue
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -216,3 +218,140 @@ class FindReplaceDialog:
             self.text.configure(autoseparators=True)
             self.text.edit_separator()
         self.message.set(f"{count} Ersetzung(en).")
+
+
+class ModelDialog:
+    """Modelle und das Programm llama-server herunterladen (ohne LM Studio). Ein Download läuft zur Zeit; Abbrechen behält die
+    Teildatei, „Laden“ setzt später dort fort."""
+
+    def __init__(self, parent: tk.Misc, on_change=None):
+        from .catalog import MODELS
+        from . import engine
+
+        self.engine, self.models, self.on_change = engine, MODELS, on_change
+        self.events: queue.Queue = queue.Queue()
+        self.cancel = threading.Event()
+        self.busy = False
+        win = self.win = tk.Toplevel(parent)
+        win.title("Modelle herunterladen")
+        win.geometry("640x470")
+        win.columnconfigure(0, weight=1)
+        ttk.Label(win, text="Die Modelle laufen auf diesem Rechner, LM Studio ist nicht nötig. Download von Hugging Face und GitHub.",
+                  wraplength=600).grid(row=0, column=0, sticky="we", padx=10, pady=(10, 4))
+
+        self.rows: dict[str, tuple[tk.StringVar, ttk.Button]] = {}
+        self._row(1, "engine", "Programm llama-server", "Führt die Modelle aus (ca. 25 MB, einmalig). Die CPU-Fassung läuft ohne Treiber.", self.start_engine)
+        for i, model in enumerate(self.models):
+            self._row(2 + i, model.id, f"{model.title} ({model.size_text})", model.note, lambda m=model: self.start_model(m))
+
+        self.progress = ttk.Progressbar(win, mode="determinate")
+        self.progress.grid(row=10, column=0, sticky="we", padx=10, pady=(10, 2))
+        self.info = tk.StringVar(value="")
+        ttk.Label(win, textvariable=self.info, wraplength=600).grid(row=11, column=0, sticky="we", padx=10)
+        buttons = ttk.Frame(win)
+        buttons.grid(row=12, column=0, pady=10)
+        self.cancel_btn = ttk.Button(buttons, text="Download abbrechen", command=self.cancel.set, state=tk.DISABLED)
+        self.cancel_btn.pack(side=tk.LEFT, padx=5)
+        ttk.Button(buttons, text="Schließen", command=self.close).pack(side=tk.LEFT, padx=5)
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        self.refresh()
+        win.after(100, self._poll)
+
+    def _row(self, r: int, key: str, title: str, note: str, command) -> None:
+        frame = ttk.Frame(self.win)
+        frame.grid(row=r, column=0, sticky="we", padx=10, pady=4)
+        frame.columnconfigure(0, weight=1)
+        ttk.Label(frame, text=title, font=("TkDefaultFont", 10, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(frame, text=note, wraplength=470, foreground="gray").grid(row=1, column=0, sticky="w")
+        status = tk.StringVar()
+        ttk.Label(frame, textvariable=status).grid(row=0, column=1, padx=8)
+        button = ttk.Button(frame, command=command, width=10)
+        button.grid(row=0, column=2, rowspan=2)
+        self.rows[key] = (status, button)
+
+    def refresh(self) -> None:
+        engine_status, engine_button = self.rows["engine"]
+        installed = self.engine.engine_exe() is not None
+        engine_status.set("vorhanden" if installed else "fehlt")
+        engine_button.configure(text="Neu laden" if installed else "Laden", state=tk.DISABLED if self.busy else tk.NORMAL)
+        present = set(self.engine.local_models())
+        for model in self.models:
+            status, button = self.rows[model.id]
+            have = model.filename in present
+            partial = (self.engine.MODELS_DIR / (model.filename + ".part")).exists()
+            status.set("geladen" if have else ("angefangen" if partial else "nicht geladen"))
+            button.configure(text="Löschen" if have else ("Fortsetzen" if partial else "Laden"), state=tk.DISABLED if self.busy else tk.NORMAL)
+
+    def start_engine(self) -> None:
+        self._run("Lade llama-server…", lambda progress: self.engine.install_engine(progress, self.cancel))
+
+    def start_model(self, model) -> None:
+        from .downloader import check_free_space, download_file
+
+        path = self.engine.model_path(model.filename)
+        if path.exists():
+            if messagebox.askyesno("Löschen", f"{model.title} ({model.size_text}) von der Platte löschen?", parent=self.win):
+                path.unlink(missing_ok=True)
+                self._changed()
+            return
+
+        def work(progress):
+            check_free_space(path.parent, model.size_bytes)
+            download_file(model.url, path, model.size_bytes, progress, self.cancel)
+
+        self._run(f"Lade {model.title}…", work)
+
+    def _run(self, text: str, work) -> None:
+        if self.busy:
+            return
+        self.busy = True
+        self.cancel.clear()
+        self.cancel_btn.configure(state=tk.NORMAL)
+        self.progress.configure(value=0)
+        self.info.set(text)
+        self.refresh()
+
+        def target() -> None:
+            from .downloader import DownloadCancelled, DownloadError
+            try:
+                work(lambda done, total: self.events.put(("progress", done, total)))
+                self.events.put(("done", "Fertig."))
+            except DownloadCancelled:
+                self.events.put(("done", "Abgebrochen. „Fortsetzen“ macht später dort weiter."))
+            except DownloadError as exc:
+                self.events.put(("done", str(exc)))
+            except Exception as exc:
+                self.events.put(("done", f"Fehler: {exc}"))
+
+        threading.Thread(target=target, daemon=True).start()
+
+    def _poll(self) -> None:
+        if not self.win.winfo_exists():
+            return
+        try:
+            while True:
+                kind, *payload = self.events.get_nowait()
+                if kind == "progress":
+                    done, total = payload
+                    if total:
+                        self.progress.configure(value=done * 100 / total)
+                        self.info.set(f"{done / 1e6:.0f} von {total / 1e6:.0f} MB")
+                else:
+                    self.busy = False
+                    self.cancel_btn.configure(state=tk.DISABLED)
+                    self.info.set(payload[0])
+                    self._changed()
+        except queue.Empty:
+            pass
+        self.win.after(100, self._poll)
+
+    def _changed(self) -> None:
+        self.refresh()
+        if self.on_change is not None:
+            self.on_change()
+
+    def close(self) -> None:
+        if self.busy and not messagebox.askyesno("Download läuft", "Der Download wird abgebrochen (die Teildatei bleibt). Schließen?", parent=self.win):
+            return
+        self.cancel.set()
+        self.win.destroy()

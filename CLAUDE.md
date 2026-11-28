@@ -37,6 +37,16 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 - **Sicherungsdatei** (`translator/session.py`, Knöpfe „Sitzung speichern…/laden…“): ZIP `*.aitrans.zip` mit `session.json` (Abschnitte, offene Abschnitte,
   Sprachen, Glossar, Version 1) und `images/<Nr>.<Endung>`; **dasselbe Format** wie `SessionFile.kt` in AI-Chat-MCP (Handy ↔ PC fortsetzen).
   `core/src/test/resources/session_from_desktop.aitrans.zip` dort ist eine von Python geschriebene Datei, die der Kotlin-Test liest. Formatänderung = Version erhöhen.
+- **Server-URL statt IP/Port** (Python `Config.server_url`, Android `Config.serverUrl`; `normalize_server_url`/`normalizeServerUrl` nehmen "192.168.0.10:1234",
+  "http://pc:1234/v1", https usw.). Alte `config.json`/Einstellungen mit `ip`/`port` werden beim Laden übernommen.
+- **Lokale Modelle ohne LM Studio.** Katalog (gleiche Liste in `translator/catalog.py` und `core/ModelCatalog.kt`): TranslateGemma 4B Q4_K_S (2,4 GB, Handy und PC) und 12B Q4_K_S
+  (6,9 GB, nur PC: 16 GB RAM, am Handy ausgeblendet), Quelle mradermacher auf Hugging Face. **Handy:** Einstellungen → „Modell auf dem Gerät“ → Laden (OkHttp,
+  Teildatei `.part`, Fortsetzen per Range, Größe gegen die Servermeldung geprüft, Vordergrunddienst), Datei im app-eigenen `getExternalFilesDir("models")`,
+  danach läuft sie über das schon vorhandene llama.cpp-JNI. **PC:** `translator/engine.py` lädt einmalig `llama-server` (CPU-Paket der neuesten llama.cpp-Veröffentlichung von
+  GitHub, gesucht per API: ältere Pakete werden dort gelöscht, ein fester Build hielte nicht) nach `engine/`, Modelle nach `models/`, und startet ihn als Unterprozess
+  (`-np 1 -c 8192`, nur 127.0.0.1) beim ersten Übersetzen; er bleibt bis zum Programmende. `llm_client.py` bleibt unverändert (OpenAI-kompatibel). Einstellungen:
+  Auswahl „Lokal“/„Server“, Dialog „Modelle herunterladen…“ (`dialogs.ModelDialog`). `models/`, `engine/`, `llama-server.log` stehen in der `.gitignore`.
+  **Noch nicht an einem echten Modell geprüft:** Download von Hugging Face/GitHub, Start von llama-server und eine echte Übersetzung (Tests: lokaler HTTP-Server, Stub-Prozess).
 - **Glossar** (Datei `Begriff: Übersetzung`, Dialog „Glossar…“, `config.glossary_path`) gilt für alle Modelle. Nur Begriffe, die im
   Abschnitt vorkommen, kommen als Satz in den Gemma-Prompt bzw. System-Prompt; fehlt die Übersetzung im Ergebnis, gibt es
   einen Hinweis (und einen Wiederholversuch). TranslateGemma schlägt keine Begriffe vor (kein Chat-Modell), dort pflegt man sie selbst.
@@ -76,13 +86,13 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 95 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 112 Tests, brauchen keinen LM-Studio-Server
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 133 JVM-Tests
+./gradlew testDebugUnitTest            # 143 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 146 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 
