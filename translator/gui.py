@@ -20,6 +20,7 @@ from .images import ImageCollector
 from .languages import DISPLAY_LIST, code_from_display, display_name
 from .llm_client import LLMClient
 from .pipeline import CONNECTION_RETRY_DELAYS, Cancelled, ChunkResult, TranslationPipeline, build_context
+from .session import SESSION_FILE_SUFFIX, SessionData, SessionFileError, SessionSection, read_session, write_session
 
 log = logging.getLogger(__name__)
 POLL_MS = 100
@@ -74,6 +75,9 @@ class TranslatorApp:
         self.cancel_btn.pack(side=tk.LEFT, padx=4)
         self.resume_btn = ttk.Button(bar, text="Fortsetzen", command=self.resume, state=tk.DISABLED)
         self.resume_btn.pack(side=tk.LEFT)
+        self.load_session_btn = ttk.Button(bar, text="Sitzung laden…", command=self.load_session)
+        self.load_session_btn.pack(side=tk.LEFT, padx=4)
+        ttk.Button(bar, text="Sitzung speichern…", command=self.save_session).pack(side=tk.LEFT)
 
         self.source_combo = self._lang_combo(bar, self.config.lang_source)
         ttk.Label(bar, text="→").pack(side=tk.LEFT)
@@ -178,6 +182,7 @@ class TranslatorApp:
 
     def _set_running(self, running: bool) -> None:
         self.open_btn.configure(state=tk.DISABLED if running else tk.NORMAL)
+        self.load_session_btn.configure(state=tk.DISABLED if running else tk.NORMAL)
         self.cancel_btn.configure(state=tk.NORMAL if running else tk.DISABLED)
         self.resume_btn.configure(state=tk.NORMAL if self.pending and not running else tk.DISABLED)
 
@@ -213,6 +218,86 @@ class TranslatorApp:
         else:
             self.output.edit_modified(False)
             messagebox.showinfo("Gespeichert", path)
+
+    # --- Sicherungsdatei (Übersetzung auf einem anderen Gerät fortsetzen) --------------------
+
+    def _section_text(self, widget: tk.Text, position: int) -> str:
+        """Text eines Abschnitts aus dem Textfeld (mit Handarbeit des Benutzers)."""
+        end = f"sec{self.sections[position + 1]} -2c" if position + 1 < len(self.sections) else "end-1c"
+        return widget.get(f"sec{self.sections[position]}", end).strip()
+
+    def save_session(self) -> None:
+        """Sichert fertige und offene Abschnitte, Glossar und Bilder in eine Datei (auch während des Laufs möglich)."""
+        notes: dict[int, list[str]] = {}
+        for i, section in enumerate(self.warning_sections):
+            notes.setdefault(section, []).append(self.warnings.get(i).split(": ", 1)[-1])
+        sections = [SessionSection(n, self._section_text(self.source_view, i), self._section_text(self.output, i), notes.get(n, []))
+                    for i, n in enumerate(self.sections) if n != self.live]
+        if not sections and not self.pending:
+            messagebox.showwarning("Nichts zu speichern", "Es gibt noch keine Übersetzung.")
+            return
+        config = self.run_config or self.config
+        path = filedialog.asksaveasfilename(defaultextension=SESSION_FILE_SUFFIX, filetypes=[("Sicherungsdatei", "*.zip")],
+                                            initialfile=f"Übersetzung ({config.lang_source}-{config.lang_target}){SESSION_FILE_SUFFIX}")
+        if not path:
+            return
+        data = SessionData(
+            lang_source=config.lang_source, lang_target=config.lang_target, total=self.total or len(sections) + len(self.pending),
+            glossary=format_glossary(self.glossary), sections=sections, pending=list(self.pending), images=dict(self.images.images))
+        try:
+            write_session(path, data)
+        except Exception as exc:
+            log.exception("Sitzung speichern fehlgeschlagen")
+            messagebox.showerror("Fehler", f"Speichern fehlgeschlagen: {exc}")
+        else:
+            self.status.set(f"Sitzung gespeichert: {len(sections)} Abschnitte fertig, {len(self.pending)} offen.")
+
+    def load_session(self) -> None:
+        """Lädt eine Sicherungsdatei (vom PC oder vom Handy); danach geht es mit „Fortsetzen“ weiter."""
+        if self.worker is not None and self.worker.is_alive():
+            return
+        path = filedialog.askopenfilename(filetypes=[("Sicherungsdatei", "*.zip"), ("Alle Dateien", "*.*")])
+        if not path:
+            return
+        try:
+            data = read_session(path)
+        except SessionFileError as exc:
+            messagebox.showerror("Sitzung laden", str(exc))
+            return
+        if not data.sections and not data.pending:
+            messagebox.showwarning("Sitzung laden", "Die Datei enthält keine Übersetzung.")
+            return
+        if self._has_unsaved() and not messagebox.askyesno(
+                "Ungespeichert", "Die aktuelle Übersetzung ist nicht gespeichert und wird ersetzt. Fortfahren?"):
+            return
+        self._clear_results()
+        self.images = ImageCollector()
+        self.images.images.update(data.images)
+        for section in data.sections:
+            self.sections.append(section.index)
+            self._add_section(self.source_view, section.index, section.source)
+            self._add_section(self.output, section.index, section.translation)
+            for warning in section.warnings:
+                self.warnings.insert(tk.END, f"Abschnitt {section.index}: {warning}")
+                self.warning_sections.append(section.index)
+        self.pending = list(data.pending)
+        self.total = data.total or len(data.sections) + len(data.pending)
+        self.glossary = parse_glossary(data.glossary)
+        last = data.sections[-1] if data.sections else None
+        self.last_result = ChunkResult(last.index, last.source, last.translation) if last else None
+        self.interrupted = None
+        self.config.lang_source, self.config.lang_target = data.lang_source, data.lang_target
+        self.source_combo.set(display_name(data.lang_source))
+        self.target_combo.set(display_name(data.lang_target))
+        self.config.save()
+        self.run_config = dataclasses.replace(self.config)
+        self.output.edit_reset()
+        self.output.edit_modified(False)
+        self.progress.configure(value=len(data.sections) * 100 / max(1, self.total))
+        self.status.set(f"Sitzung geladen: {len(data.sections)} Abschnitte fertig, {len(self.pending)} offen („Fortsetzen“).")
+        self._set_running(False)
+        if self.pending and not self.config.model:
+            messagebox.showwarning("Kein Modell", "Zum Fortsetzen bitte in den Einstellungen ein Modell wählen.")
 
     # --- Abschnitte in den Textfeldern -------------------------------------------------------
 

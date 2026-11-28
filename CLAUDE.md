@@ -34,6 +34,9 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Kontext) neu übersetzt, bei Misserfolg Absatz für Absatz; gelang es, steht „Repariert: …“ (kein offener Mangel, `is_open_note`), sonst bleibt
   ein Hinweis mit Anhaltspunkt aus dem Original (Anfang/Ende). Die Android-App hat dazu den Knopf „Prüfen und reparieren“ (alle Abschnitte,
   auch alte), eine Hinweisliste und optional „[PRÜFEN …]“-Marken im Export; **am Desktop fehlen Knopf und Marken noch** (nur die Prüfung im Lauf).
+- **Sicherungsdatei** (`translator/session.py`, Knöpfe „Sitzung speichern…/laden…“): ZIP `*.aitrans.zip` mit `session.json` (Abschnitte, offene Abschnitte,
+  Sprachen, Glossar, Version 1) und `images/<Nr>.<Endung>`; **dasselbe Format** wie `SessionFile.kt` in AI-Chat-MCP (Handy ↔ PC fortsetzen).
+  `core/src/test/resources/session_from_desktop.aitrans.zip` dort ist eine von Python geschriebene Datei, die der Kotlin-Test liest. Formatänderung = Version erhöhen.
 - **Glossar** (Datei `Begriff: Übersetzung`, Dialog „Glossar…“, `config.glossary_path`) gilt für alle Modelle. Nur Begriffe, die im
   Abschnitt vorkommen, kommen als Satz in den Gemma-Prompt bzw. System-Prompt; fehlt die Übersetzung im Ergebnis, gibt es
   einen Hinweis (und einen Wiederholversuch). TranslateGemma schlägt keine Begriffe vor (kein Chat-Modell), dort pflegt man sie selbst.
@@ -73,7 +76,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 91 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 95 Tests, brauchen keinen LM-Studio-Server
 python main.py
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
