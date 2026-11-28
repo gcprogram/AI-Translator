@@ -15,3 +15,6 @@ android/.kotlin/
 *.iml
 android/third_party/
 android/app/.cxx/
+build/
+dist/
+*.spec

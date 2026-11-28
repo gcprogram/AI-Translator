@@ -78,6 +78,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
 set PYTHONPATH=. && python -m unittest discover -s tests      # 95 Tests, brauchen keinen LM-Studio-Server
 python main.py
+powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
