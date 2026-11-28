@@ -61,6 +61,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 - LM Studio verlangt einen **API-Token** (Developer-Einstellungen). Eintragen in den Einstellungen
   (`config.json`, gitignored) oder Umgebungsvariable `LM_API_TOKEN` für `scripts/check_server.py`.
   Token niemals ins Repo oder in Chat-Ausgaben schreiben.
+- **Port im Chat-Projekt:** Der Kern (Chunking, Prompts, Pipeline, Glossar, Bilder, Restzeit, Wiederholung) steht seit 28.11.2026 auch in `gcprogram/AI-Chat-MCP` (`C:\TEMP\Programmieren\AI-Chat-MCP`, Karte „Translate“, Mitlesen beim Übersetzen); Stand und offene Punkte dort in `docs/TRANSLATE.md`. **Änderungen an der Übersetzungslogik in beiden Projekten nachziehen.**
 
 ## Tests / Start
 ```bash
