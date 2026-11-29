@@ -341,14 +341,15 @@ class TranslatorApp:
             found = n
         return found
 
-    def _highlight_source(self, section: int | None) -> None:
+    def _highlight_source(self, section: int | None, scroll: bool = True) -> None:
         self.source_view.tag_remove("current", "1.0", tk.END)
         if section is None:
             return
         position = self.sections.index(section)
         end = f"sec{self.sections[position + 1]}" if position + 1 < len(self.sections) else tk.END
         self.source_view.tag_add("current", f"sec{section}", end)
-        self.source_view.see(f"sec{section}")
+        if scroll:
+            self.source_view.see(f"sec{section}")
 
     def _jump_to_warning(self) -> None:
         selected = self.warnings.curselection()
@@ -457,16 +458,22 @@ class TranslatorApp:
             self.output.delete(f"sec{self.live}", "end-1c")
         self.status.set(f"Verbindung unterbrochen, neuer Versuch {attempt}/{len(CONNECTION_RETRY_DELAYS)}: {reason[:90]}")
 
+    @staticmethod
+    def _at_end(widget: tk.Text) -> bool:
+        """Steht der Benutzer am Ende des Textfelds? Nur dann darf die Anzeige mitscrollen, sonst springt sie ihm beim Lesen weg."""
+        return widget.yview()[1] >= 0.999
+
     def _on_delta(self, index: int, source: str, delta: str, total: int) -> None:
         """Neues Textstück der laufenden Übersetzung ans Ende hängen (Abschnitt wird beim ersten Stück angelegt)."""
+        follow = self._at_end(self.output)  # vor dem Einfügen prüfen: danach ist der untere Rand nie mehr ganz im Bild
         if self.live != index:
+            follow_source = self._at_end(self.source_view)
             self.live = index
             self.sections.append(index)
             self._add_section(self.source_view, index, source)
             self._add_section(self.output, index, "")
-            self._highlight_source(index)
+            self._highlight_source(index, scroll=follow_source)
             self.status.set(f"Abschnitt {index}/{total} wird übersetzt…{self._eta_suffix()}")
-        follow = self.output.yview()[1] >= 0.999  # nur mitscrollen, wenn der Benutzer am Ende steht
         self.output.insert(tk.END, delta)
         if follow:
             self.output.see(tk.END)
@@ -499,6 +506,8 @@ class TranslatorApp:
         self._highlight_source(None)
 
     def _on_result(self, result: ChunkResult, total: int) -> None:
+        follow = self._at_end(self.output)  # nur mitscrollen, wenn der Benutzer am Ende steht (liest er weiter oben, bleibt die Anzeige stehen)
+        top = self.output.index("@0,0")
         if self.live == result.index:  # Streamtext durch das endgültige Ergebnis ersetzen
             start = f"sec{result.index}"
             if self.output.get(start, "end-1c") != result.translation:
@@ -512,7 +521,10 @@ class TranslatorApp:
         for warning in result.warnings:
             self.warnings.insert(tk.END, f"Abschnitt {result.index}: {warning}")
             self.warning_sections.append(result.index)
-        self.output.see(tk.END)
+        if follow:
+            self.output.see(tk.END)
+        else:
+            self.output.yview(top)  # Zeile, die oben im Bild stand, wieder nach oben (falls das Ersetzen den Ausschnitt verschoben hat)
         self.pending = [c for c in self.pending if c.index != result.index]
         self.last_result = result
         self.run_done_chars += len(result.source)
