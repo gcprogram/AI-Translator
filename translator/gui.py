@@ -41,6 +41,7 @@ class TranslatorApp:
         self.sections: list[int] = []  # Abschnittsnummern in Reihenfolge; Marke 'sec<n>' in beiden Textfeldern
         self.warning_sections: list[int] = []  # Abschnitt je Zeile der Hinweisliste
         self.live: int | None = None  # Abschnitt, der gerade gestreamt wird
+        self.live_text = ""  # was bisher in diesen Abschnitt gestreamt wurde: weicht das Textfeld davon ab, hat der Benutzer getippt
         self.interrupted: int | None = None  # Abschnitt, dessen Stream durch Abbruch/Fehler unvollständig blieb
 
         self.images = ImageCollector()  # Bilder des geöffneten Dokuments (Platzhalter [[Bild n]] im Text)
@@ -456,6 +457,7 @@ class TranslatorApp:
         """Verbindung abgerissen: der begonnene Stream ist verloren, der Abschnitt wird neu übersetzt."""
         if self.live is not None:
             self.output.delete(f"sec{self.live}", "end-1c")
+            self.live_text = ""
         self.status.set(f"Verbindung unterbrochen, neuer Versuch {attempt}/{len(CONNECTION_RETRY_DELAYS)}: {reason[:90]}")
 
     @staticmethod
@@ -469,12 +471,14 @@ class TranslatorApp:
         if self.live != index:
             follow_source = self._at_end(self.source_view)
             self.live = index
+            self.live_text = ""
             self.sections.append(index)
             self._add_section(self.source_view, index, source)
             self._add_section(self.output, index, "")
             self._highlight_source(index, scroll=follow_source)
             self.status.set(f"Abschnitt {index}/{total} wird übersetzt…{self._eta_suffix()}")
         self.output.insert(tk.END, delta)
+        self.live_text += delta
         if follow:
             self.output.see(tk.END)
 
@@ -508,17 +512,24 @@ class TranslatorApp:
     def _on_result(self, result: ChunkResult, total: int) -> None:
         follow = self._at_end(self.output)  # nur mitscrollen, wenn der Benutzer am Ende steht (liest er weiter oben, bleibt die Anzeige stehen)
         top = self.output.index("@0,0")
+        edited = False
         if self.live == result.index:  # Streamtext durch das endgültige Ergebnis ersetzen
             start = f"sec{result.index}"
-            if self.output.get(start, "end-1c") != result.translation:
+            shown = self.output.get(start, "end-1c")
+            edited = shown != self.live_text  # der Benutzer hat im entstehenden Abschnitt getippt: seine Fassung gewinnt, nie überschreiben
+            if not edited and shown != result.translation:
                 self.output.delete(start, "end-1c")
                 self.output.insert(start, result.translation)
             self.live = None
+            self.live_text = ""
         else:
             self.sections.append(result.index)
             self._add_section(self.source_view, result.index, result.source)
             self._add_section(self.output, result.index, result.translation)
-        for warning in result.warnings:
+        notes = list(result.warnings)
+        if edited:
+            notes.insert(0, "von Hand geändert - die Endfassung des Modells wurde nicht übernommen")
+        for warning in notes:
             self.warnings.insert(tk.END, f"Abschnitt {result.index}: {warning}")
             self.warning_sections.append(result.index)
         if follow:
