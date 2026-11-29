@@ -6,10 +6,12 @@ import logging
 import queue
 import threading
 import time
+from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .chunking import Chunk, split_into_chunks
+from .convert import convert_file
 from .config import APP_DIR, BACKEND_LOCAL, BACKEND_SERVER, Config, normalize_server_url
 from .documents import SUPPORTED_EXTENSIONS, read_document
 from .dialogs import FindReplaceDialog, GlossaryDialog, ModelDialog
@@ -90,6 +92,7 @@ class TranslatorApp:
         ttk.Button(bar, text="Glossar…", command=self.open_glossary).pack(side=tk.RIGHT, padx=4)
         ttk.Button(bar, text="Suchen/Ersetzen…", command=self.open_find).pack(side=tk.RIGHT)
         ttk.Button(bar, text="Ergebnis speichern…", command=self.save_result).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(bar, text="MD/TXT umwandeln…", command=self.convert).pack(side=tk.RIGHT)
 
     def _lang_combo(self, parent, code: str) -> ttk.Combobox:
         combo = ttk.Combobox(parent, values=DISPLAY_LIST, state="readonly", width=18)
@@ -306,6 +309,23 @@ class TranslatorApp:
         self._set_running(False)
         if self.pending and not self.config.active_model:
             messagebox.showwarning("Kein Modell", "Zum Fortsetzen bitte in den Einstellungen ein Modell wählen.")
+
+    def convert(self) -> None:
+        """Eine gespeicherte Übersetzung (MD/TXT, z. B. in einem Editor überarbeitet) in ein anderes Format umwandeln."""
+        source = filedialog.askopenfilename(title="Gespeicherte Übersetzung wählen", filetypes=[("Markdown/Text", "*.md *.txt"), ("Alle Dateien", "*.*")])
+        if not source:
+            return
+        target = filedialog.asksaveasfilename(title="Speichern als", defaultextension=".docx", filetypes=SAVE_FILETYPES,
+                                              initialfile=Path(source).stem)
+        if not target:
+            return
+        try:
+            convert_file(source, target, self.config.lang_target)
+        except Exception as exc:
+            log.exception("Umwandeln fehlgeschlagen")
+            messagebox.showerror("Fehler", f"Umwandeln fehlgeschlagen: {exc}")
+        else:
+            messagebox.showinfo("Gespeichert", target)
 
     # --- Abschnitte in den Textfeldern -------------------------------------------------------
 

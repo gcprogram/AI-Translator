@@ -47,6 +47,10 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   (`-np 1 -c 8192`, nur 127.0.0.1) beim ersten Übersetzen; er bleibt bis zum Programmende. `llm_client.py` bleibt unverändert (OpenAI-kompatibel). Einstellungen:
   Auswahl „Lokal“/„Server“, Dialog „Modelle herunterladen…“ (`dialogs.ModelDialog`). `models/`, `engine/`, `llama-server.log` stehen in der `.gitignore`.
   **Noch nicht an einem echten Modell geprüft:** Download von Hugging Face/GitHub, Start von llama-server und eine echte Übersetzung (Tests: lokaler HTTP-Server, Stub-Prozess).
+- **MD/TXT umwandeln** (`translator/convert.py`, Knopf „MD/TXT umwandeln…“ am Desktop): eine gespeicherte Übersetzung (auch außerhalb bearbeitet) wird mit `read_document`
+  gelesen (Überschriften mit `#`, Windows-Kodierung/Zeilenenden werden erkannt) und über `save_document` als TXT/MD/DOCX/PDF/EPUB geschrieben. Bilder fehlen (MD enthält keine);
+  für die App gibt es das noch nicht (dort nur Export aus der Sitzung).
+- **Prüfen und reparieren:** Knopf nur in der Android-App (Karte Translate in AI-Chat-MCP). Am Desktop läuft die Reparatur nur automatisch im Lauf (`repair`-Pfad in `pipeline.py`).
 - **Glossar** (Datei `Begriff: Übersetzung`, Dialog „Glossar…“, `config.glossary_path`) gilt für alle Modelle. Nur Begriffe, die im
   Abschnitt vorkommen, kommen als Satz in den Gemma-Prompt bzw. System-Prompt; fehlt die Übersetzung im Ergebnis, gibt es
   einen Hinweis (und einen Wiederholversuch). TranslateGemma schlägt keine Begriffe vor (kein Chat-Modell), dort pflegt man sie selbst.
@@ -86,7 +90,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 112 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 123 Tests, brauchen keinen LM-Studio-Server
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
