@@ -67,6 +67,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
     var stream by remember { mutableStateOf(config.stream) }
     var useContext by remember { mutableStateOf(config.useContext) }
     var checkPronouns by remember { mutableStateOf(config.checkPronouns) }
+    var detectLanguage by remember { mutableStateOf(config.detectLanguage) }
     var prompt by remember { mutableStateOf(config.translationPrompt) }
     var modelMenu by remember { mutableStateOf(false) }
     var backend by remember { mutableStateOf(config.backend) }
@@ -107,7 +108,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
             vm.state.value.config.copy(
                 backend = backend, deviceModelUri = deviceUri, deviceModelName = deviceName,
                 serverUrl = serverUrl, apiKey = apiKey, model = model.trim(), maxChunkChars = chars,
-                stream = stream, useContext = useContext, checkPronouns = checkPronouns, translationPrompt = prompt,
+                stream = stream, useContext = useContext, checkPronouns = checkPronouns, detectLanguage = detectLanguage, translationPrompt = prompt,
             ),
         )
         onBack()
@@ -190,6 +191,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
             SwitchRow("Übersetzung beim Entstehen anzeigen", stream) { stream = it }
             SwitchRow("Vorgängerabschnitt als Kontext mitsenden", useContext) { useContext = it }
             SwitchRow("Englisch → Deutsch: „she“ nie als „er“ (Hinweis, sonst Ersetzung)", checkPronouns) { checkPronouns = it }
+            SwitchRow("Originalsprache aus dem Dokument erkennen (überstimmt die Auswahl)", detectLanguage) { detectLanguage = it }
             BatteryOptimizationRow()
             OutlinedTextField(
                 prompt, { prompt = it }, label = { Text("Prompt (nicht TranslateGemma)") }, minLines = 3, maxLines = 6,

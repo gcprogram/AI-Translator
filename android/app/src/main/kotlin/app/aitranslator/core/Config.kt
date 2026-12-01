@@ -49,6 +49,8 @@ data class Config(
     val useContext: Boolean = true,
     /** Englisch → Deutsch: „she“ nie als „er“ (Hinweis im Prompt, sonst Ersetzung). */
     val checkPronouns: Boolean = true,
+    /** Originalsprache aus dem Dokument erkennen statt der gewählten zu vertrauen. */
+    val detectLanguage: Boolean = true,
     val glossaryName: String = DEFAULT_GLOSSARY,
     val backend: String = BACKEND_LMSTUDIO,
     /** Gewählte GGUF-Datei für das Backend auf dem Gerät (Adresse des Dateiwählers) und ihr Anzeigename. */

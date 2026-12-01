@@ -67,6 +67,11 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   (2) Danach ersetzt `fix_pronouns` deterministisch, wenn ein Absatz im Original nur weibliche und in der Übersetzung nur männliche Pronomen hat (er→sie, ihn→sie, ihm→ihr, seine…→ihre…; Absatzweise bei gleicher Absatzzahl, sonst
   über den Abschnitt). Nicht angefasst werden: „sein“ als Verb (ohne Endung nur vor einem großgeschriebenen Wort ersetzt), Absätze mit irgendeinem weiblichen Pronomen in der Übersetzung („er“ ist dann vermutlich „der Hund“).
   Die Ersetzung steht als erledigter Hinweis („Repariert: n Pronomen angepasst“). Nur diese Richtung (nicht umgekehrt: „sie“ ist auch Plural und Anrede). Am echten Modell noch nicht geprüft, ob der Prompt-Satz etwas bringt.
+- **Originalsprache erkennen** (`translator/langdetect.py`, Kotlin `core/LanguageDetector.kt` in App und Chat-Projekt; Einstellung `detect_language`/`detectLanguage`, Standard an): Vor dem Lauf
+  wird die Sprache aus dem Text bestimmt (ohne Zusatzpaket: Schrift, bei lateinischer Schrift Funktionswörter aus 18 Sprachen, Stichprobe aus Anfang/Mitte/Ende); sie überstimmt die Auswahl
+  und wird in die Auswahl übernommen. Unklar (zu kurz, gemischt, z. B. Norwegisch/Dänisch) → die gewählte Sprache bleibt. Ist das Original schon in der Zielsprache, stoppt der Lauf mit Hinweis.
+  **Dokumente ohne Text** (EPUB/PDF nur aus Bildseiten, gescannt, Comic): `check_has_text` meldet das jetzt; vorher lief die Pipeline ohne Modellaufruf durch und meldete sofort „abgeschlossen“.
+  Eine Texterkennung (OCR) gibt es nicht. Nur an Beispielsätzen geprüft, nicht an echten Büchern.
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
@@ -103,13 +108,13 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 156 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 171 Tests, brauchen keinen LM-Studio-Server
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 151 JVM-Tests
+./gradlew testDebugUnitTest            # 163 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 146 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 

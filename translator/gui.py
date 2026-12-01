@@ -20,6 +20,7 @@ from .eta import eta_text
 from .exporters import SAVE_FILETYPES, save_document
 from .glossary import format_glossary, parse_glossary
 from .images import ImageCollector
+from .langdetect import check_has_text, resolve_source
 from .languages import DISPLAY_LIST, code_from_display, display_name
 from .llm_client import LLMClient
 from .pipeline import CONNECTION_RETRY_DELAYS, Cancelled, ChunkResult, TranslationPipeline, build_context
@@ -422,6 +423,11 @@ class TranslatorApp:
         text = read_document(path, self.images)
         if not text:
             raise ValueError("Die Datei konnte nicht gelesen werden oder ist leer.")
+        check_has_text(text)
+        source = resolve_source(text, config.lang_source, config.lang_target, config.detect_language)
+        if source != config.lang_source:
+            config = dataclasses.replace(config, lang_source=source)
+            self._emit("language", source)
         chunks = split_into_chunks(text, config.max_chunk_chars)
         pipeline = self._make_pipeline(config)
 
@@ -460,6 +466,15 @@ class TranslatorApp:
 
     def _on_status(self, text: str) -> None:
         self.status.set(text)
+
+    def _on_language(self, code: str) -> None:
+        """Die Originalsprache wurde aus dem Dokument erkannt: Auswahl und Einstellungen übernehmen sie."""
+        self.config.lang_source = code
+        if self.run_config is not None:
+            self.run_config.lang_source = code
+        self.source_combo.set(display_name(code))
+        self.config.save()
+        self.status.set(f"Originalsprache erkannt: {display_name(code)}")
 
     def _on_plan(self, chunks: list[Chunk], glossary: dict[str, str], total: int) -> None:
         """Ein Lauf beginnt: offene Abschnitte merken (für „Fortsetzen“) und die Zeitmessung für die Restzeit starten."""
@@ -672,6 +687,8 @@ class TranslatorApp:
         stream_box = ttk.Checkbutton(common, text="Übersetzung beim Entstehen anzeigen", variable=stream)
         use_context = tk.BooleanVar(value=cfg.use_context)
         context = ttk.Checkbutton(common, text="Vorgängerabschnitt als Kontext mitsenden", variable=use_context)
+        detect_language = tk.BooleanVar(value=cfg.detect_language)
+        detect = ttk.Checkbutton(common, text="Originalsprache aus dem Dokument erkennen (überstimmt die Auswahl)", variable=detect_language)
         check_pronouns = tk.BooleanVar(value=cfg.check_pronouns)
         pronouns = ttk.Checkbutton(common, text="Englisch → Deutsch: „she“ nie als „er“ (Hinweis, sonst Ersetzung)", variable=check_pronouns)
         prompt = tk.Text(common, height=5, width=48, wrap=tk.WORD); prompt.insert("1.0", cfg.translation_prompt)
@@ -679,7 +696,8 @@ class TranslatorApp:
         row(common, "Kontext:", 1, context)
         row(common, "Anzeige:", 2, stream_box)
         row(common, "Pronomen:", 3, pronouns)
-        row(common, "Prompt (nicht TranslateGemma):", 4, prompt)
+        row(common, "Sprache:", 4, detect)
+        row(common, "Prompt (nicht TranslateGemma):", 5, prompt)
 
         def load_models() -> None:
             client = LLMClient(normalize_server_url(url.get()), key.get())
@@ -706,6 +724,7 @@ class TranslatorApp:
             cfg.server_url, cfg.api_key = url.get(), key.get()
             cfg.model, cfg.max_chunk_chars = model.get().strip(), chars
             cfg.stream, cfg.use_context, cfg.check_pronouns = stream.get(), use_context.get(), check_pronouns.get()
+            cfg.detect_language = detect_language.get()
             cfg.translation_prompt = prompt.get("1.0", tk.END).strip()
             cfg.save()
             win.destroy()

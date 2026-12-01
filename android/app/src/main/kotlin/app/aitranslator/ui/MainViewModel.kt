@@ -20,6 +20,7 @@ import app.aitranslator.core.Config
 import app.aitranslator.core.Context
 import app.aitranslator.core.GlossaryReview
 import app.aitranslator.core.ImageCollector
+import app.aitranslator.core.LanguageDetector
 import app.aitranslator.core.etaText
 import app.aitranslator.core.LmStudioBackend
 import app.aitranslator.core.Languages
@@ -335,10 +336,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Hinweis für das Ende des Laufs: verlinkte oder eingebettete Bilder, die nicht zu holen waren. */
     private var imageNote = ""
 
-    private suspend fun runDocument(uri: Uri, config: Config) = guarded("Extrahiere Text (verlinkte Bilder werden geladen)…") {
+    private suspend fun runDocument(uri: Uri, chosen: Config) = guarded("Extrahiere Text (verlinkte Bilder werden geladen)…") {
         val (name, text, collected) = withContext(Dispatchers.IO) { readDocument(uri) }
         imageNote = if (collected.failed.isEmpty()) "" else " ${collected.failed.size} Bild(er) aus dem Original waren nicht ladbar und fehlen."
         if (text.isEmpty()) throw IllegalStateException("Die Datei konnte nicht gelesen werden oder ist leer.")
+        LanguageDetector.checkHasText(text)
+        // Die Sprache steht im Dokument, nicht in der Auswahl: eine französische Datei bei „Englisch“ wurde sonst falsch übersetzt
+        val source = LanguageDetector.resolveSource(text, chosen.langSource, chosen.langTarget, chosen.detectLanguage)
+        val config = if (source == chosen.langSource) chosen else chosen.copy(langSource = source)
+        if (config !== chosen) {
+            saveConfig(_state.value.config.copy(langSource = source))
+            _state.update { it.copy(status = "Originalsprache erkannt: ${Languages.displayName(source)}") }
+        }
         val chunks = splitIntoChunks(text, config.maxChunkChars)
         // Erst jetzt ist sicher, dass es etwas Neues gibt: die bisherige Übersetzung wird ersetzt
         _state.update {
