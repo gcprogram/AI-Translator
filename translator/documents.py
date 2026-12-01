@@ -264,28 +264,79 @@ def _epub_image(by_name: dict, chapter_name: str, source: str):
     return next((item for name, item in by_name.items() if name.endswith("/" + posixpath.basename(target))), None)
 
 
-def _read_epub(path: Path, images: ImageCollector | None = None) -> str:
+_EPUB_TEXT_TAGS = ["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "img", "image"]
+_EPUB_BLOCK_TAGS = ["div", "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "table", "blockquote", "section"]
+# Verzeichnisseiten, die im Manifest, aber nicht im Spine stehen: ihr Text steht schon im Buch und würde doppelt übersetzt
+_EPUB_TOC_NAME = re.compile(r"^(?:toc|nav|ncx|contents?|sommaire|table[-_ ]?(?:des[-_ ]?mati[eè]res|of[-_ ]?contents))\b", re.IGNORECASE)
+
+
+def _is_epub_document(item) -> bool:
+    """Textdatei des Buches. ebooklib erkennt nur Dateien mit Medientyp application/xhtml+xml; Bücher, die ihre
+    .html-Kapitel als text/html eintragen (falsch, aber verbreitet), wurden sonst übersehen."""
     import ebooklib
+    from ebooklib import epub
+
+    if isinstance(item, (epub.EpubNav, epub.EpubNcx)) or "nav" in (getattr(item, "properties", None) or []):
+        return False
+    media = (item.media_type or "").lower()
+    return (item.get_type() == ebooklib.ITEM_DOCUMENT or media in ("application/xhtml+xml", "text/html")
+            or posixpath.splitext(item.get_name())[1].lower() in (".xhtml", ".html", ".htm"))
+
+
+def _epub_documents(book) -> list:
+    """Die Textdateien des Buches: erst in Lesereihenfolge (Spine), danach alle weiteren aus dem Manifest.
+    Manche Bücher führen im Spine nur das Titelblatt, die Kapitel stehen nur im Manifest: wer allein dem Spine folgt, liest dann keinen Text."""
+    in_spine = [book.get_item_with_id(idref) for idref, _ in book.spine]
+    items = [i for i in in_spine if i is not None and _is_epub_document(i)]
+    listed = {i.get_name() for i in items}
+    for item in book.get_items():
+        name = item.get_name()
+        if name not in listed and _is_epub_document(item) and not _EPUB_TOC_NAME.match(posixpath.basename(name)):
+            items.append(item)
+            listed.add(name)
+    return items
+
+
+def _epub_tags(content: bytes) -> list:
+    """Die Absatz- und Bild-Tags eines Kapitels. Gelesen wird mit XML- und HTML-Parser, der mit mehr Text gewinnt:
+    Der XML-Parser bricht bei einem Fehler (ungeschlossenes <br>, &nbsp;) ab und verliert den Rest; der HTML-Parser ist toleranter."""
     from bs4 import BeautifulSoup
+
+    best, best_chars = [], -1
+    for parser in ("lxml-xml", "lxml"):
+        soup = BeautifulSoup(content, parser)
+        found = soup.find_all(_EPUB_TEXT_TAGS)
+        chars = sum(len(t.get_text()) for t in found if t.name not in ("img", "image"))
+        if chars > best_chars:
+            best, best_chars, best_soup = found, chars, soup
+    for br in best_soup.find_all("br"):  # Zeilenumbruch: sonst klebt „Wort<br/>Wort“ zusammen
+        br.replace_with("\n")
+    if best_chars > 0:
+        return best
+    # Kein <p>/<h*>: Text steht in <div>s, <span>s oder direkt im <body>
+    soup = BeautifulSoup(content, "lxml")
+    for br in soup.find_all("br"):
+        br.replace_with("\n")
+    leaves = [t for t in soup.find_all(["div"] + _EPUB_TEXT_TAGS[-2:])
+              if t.name in ("img", "image") or not t.find(_EPUB_BLOCK_TAGS)]
+    if any(t.name not in ("img", "image") and t.get_text().strip() for t in leaves):
+        return leaves
+    return [soup.body] if soup.body is not None and soup.body.get_text().strip() else leaves
+
+
+def _read_epub(path: Path, images: ImageCollector | None = None) -> str:
     from ebooklib import epub
 
     book = epub.read_epub(str(path))
-    items = [book.get_item_with_id(idref) for idref, _ in book.spine]
-    items = [i for i in items if i is not None and i.get_type() == ebooklib.ITEM_DOCUMENT]
-    if not items:  # kein brauchbarer Spine: alle Dokumente in Manifest-Reihenfolge
-        items = list(book.get_items_of_type(ebooklib.ITEM_DOCUMENT))
+    items = _epub_documents(book)
+    if not items:
+        log.error("EPUB ohne Textdateien: %s", path)
 
     by_name = {i.get_name(): i for i in book.get_items() if (i.media_type or "").startswith("image/")} if images else {}
     blocks: list[str] = []
     for item in items:
-        content = item.get_content()
-        for parser in ("lxml-xml", "lxml"):
-            soup = BeautifulSoup(content, parser)
-            # img/image stehen in Dokumentreihenfolge zwischen den Textabsätzen: so bleibt ein Bild an seiner Stelle
-            found = soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "img", "image"])
-            if found:
-                break
-        for tag in found:
+        # img/image stehen in Dokumentreihenfolge zwischen den Textabsätzen: so bleibt ein Bild an seiner Stelle
+        for tag in _epub_tags(item.get_content()):
             if tag.name in ("img", "image"):
                 source = tag.get("src") or tag.get("xlink:href") or tag.get("href")
                 if images is not None and source and is_remote_source(source):
@@ -301,6 +352,10 @@ def _read_epub(path: Path, images: ImageCollector | None = None) -> str:
                 continue
             if tag.name == "blockquote" and tag.find("p"):
                 continue  # Inhalt wird über die enthaltenen <p> erfasst
+            if tag.name in ("div", "body"):  # Text ohne Absatz-Tags: Leerzeile = neuer Absatz, einfacher Umbruch = Leerzeichen
+                paragraphs = [re.sub(r"\s+", " ", part).strip() for part in re.split(r"\n\s*\n", tag.get_text())]
+                blocks.extend(part for part in paragraphs if part)
+                continue
             text = re.sub(r"\s+", " ", tag.get_text()).strip()
             if not text:
                 continue

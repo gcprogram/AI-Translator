@@ -72,6 +72,11 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   und wird in die Auswahl übernommen. Unklar (zu kurz, gemischt, z. B. Norwegisch/Dänisch) → die gewählte Sprache bleibt. Ist das Original schon in der Zielsprache, stoppt der Lauf mit Hinweis.
   **Dokumente ohne Text** (EPUB/PDF nur aus Bildseiten, gescannt, Comic): `check_has_text` meldet das jetzt; vorher lief die Pipeline ohne Modellaufruf durch und meldete sofort „abgeschlossen“.
   Eine Texterkennung (OCR) gibt es nicht. Nur an Beispielsätzen geprüft, nicht an echten Büchern.
+- **EPUB-Aufbau** (`documents._epub_documents/_epub_tags`, Kotlin `readEpub` in App und Chat): Gelesen wird zuerst in Spine-Reihenfolge, **danach alle weiteren Textdateien aus dem Manifest**
+  (Verzeichnisseiten wie `toc`/`nav`/`sommaire` ausgenommen). Grund: Manche Bücher führen im Spine nur das Titelblatt, die Kapitel (`contenu_1.html` …) stehen nur im Manifest; ein Lesen allein nach
+  Spine ergab fast keinen Text. Textdatei = Medientyp `application/xhtml+xml`/`text/html` **oder** Endung `.html/.xhtml/.htm` (ebooklib erkennt sonst nur den ersten Typ). Kapitel ohne `<p>`/`<h*>`
+  lesen aus Blatt-`<div>`s oder dem `<body>` (Leerzeile/`<br><br>` = Absatz); `<br>` im Absatz ist ein Leerzeichen; Python parst mit XML- und HTML-Parser und nimmt den mit mehr Text.
+  Tests `tests/test_epub.py`, Kotlin `EpubStructureTest`; die Chat-App hat denselben Code, aber keinen eigenen Reader-Test. **Die auslösende französische Datei lag nicht vor**, die Ursache dort ist nicht bestätigt.
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
@@ -108,13 +113,13 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 171 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 184 Tests, brauchen keinen LM-Studio-Server
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 163 JVM-Tests
+./gradlew testDebugUnitTest            # 172 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 146 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 

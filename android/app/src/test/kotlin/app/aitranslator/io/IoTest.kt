@@ -367,3 +367,80 @@ class LineEndingTest {
         assertEquals(3, app.aitranslator.core.splitParagraphs(text).size)
     }
 }
+
+/** Entspricht tests/test_epub.py des Desktop-Programms: Spine unvollständig, Text ohne <p>, falsch eingetragener Medientyp. */
+class EpubStructureTest {
+    private val container = """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="x"/></rootfiles></container>"""
+
+    /** [files]: Dateiname zu Inhalt, alle im Manifest; [spine]: Dateinamen im Spine. */
+    private fun epub(files: List<Pair<String, String>>, spine: List<String>, mediaType: String = "application/xhtml+xml"): ByteArray {
+        val manifest = files.mapIndexed { i, (name, _) -> """<item id="i$i" href="$name" media-type="$mediaType"/>""" }.joinToString("")
+        val refs = spine.joinToString("") { name -> """<itemref idref="i${files.indexOfFirst { it.first == name }}"/>""" }
+        val opf = """<package xmlns="http://www.idpf.org/2007/opf"><manifest>$manifest</manifest><spine>$refs</spine></package>"""
+        val entries = mutableListOf("META-INF/container.xml" to container, "OEBPS/content.opf" to opf)
+        for ((name, content) in files) entries.add("OEBPS/$name" to """<html xmlns="http://www.w3.org/1999/xhtml"><body>$content</body></html>""")
+        return zip(*entries.toTypedArray())
+    }
+
+    private fun read(bytes: ByteArray) = DocumentReader.read("b.epub", bytes)
+
+    @Test
+    fun chaptersOnlyInTheManifestAreReadAfterTheSpine() {
+        val bytes = epub(
+            listOf("couv.html" to "<p>Titelblatt.</p>", "contenu_1.html" to "<h1>Un</h1><p>Premier chapitre.</p>", "contenu_2.html" to "<p>Deuxième chapitre.</p>"),
+            spine = listOf("couv.html"),
+        )
+        assertEquals("Titelblatt.\n\n# Un\n\nPremier chapitre.\n\nDeuxième chapitre.", read(bytes))
+    }
+
+    @Test
+    fun spineOrderWinsAndNothingIsReadTwice() {
+        val bytes = epub(listOf("a.html" to "<p>A.</p>", "b.html" to "<p>B.</p>", "c.html" to "<p>C.</p>"), spine = listOf("c.html", "a.html", "b.html"))
+        assertEquals("C.\n\nA.\n\nB.", read(bytes))
+    }
+
+    @Test
+    fun unlistedTableOfContentsIsNotTranslatedTwice() {
+        val bytes = epub(
+            listOf("texte.html" to "<p>Le livre.</p>", "toc.html" to "<p>Sommaire</p>", "sommaire.html" to "<p>Table</p>", "suite.html" to "<p>La suite.</p>"),
+            spine = listOf("texte.html"),
+        )
+        assertEquals("Le livre.\n\nLa suite.", read(bytes))
+    }
+
+    @Test
+    fun textInDivsWithoutParagraphTags() {
+        val bytes = epub(listOf("c.html" to """<div class="t"><div>Il était une fois <i>une</i> reine.</div><div>Elle partit.</div></div>"""), spine = listOf("c.html"))
+        assertEquals("Il était une fois une reine.\n\nElle partit.", read(bytes))
+    }
+
+    @Test
+    fun textInADivWithBrParagraphs() {
+        val bytes = epub(listOf("c.html" to "<div>Premier.<br/><br/>Deuxième ligne<br/>suite.</div>"), spine = listOf("c.html"))
+        assertEquals("Premier.\n\nDeuxième ligne suite.", read(bytes))
+    }
+
+    @Test
+    fun brInsideAParagraphSeparatesWords() {
+        assertEquals("Un deux", read(epub(listOf("c.html" to "<p>Un<br/>deux</p>"), spine = listOf("c.html"))))
+    }
+
+    @Test
+    fun sloppyHtmlDoesNotLoseTheRestOfTheChapter() {
+        val text = read(epub(listOf("c.html" to "<p>Avant.</p><p>Un&nbsp;mot<br>fin.</p><p>Après tout.</p>"), spine = listOf("c.html")))
+        assertTrue("Avant." in text)
+        assertTrue("Après tout." in text)
+    }
+
+    @Test
+    fun htmlFilesDeclaredAsTextHtmlAreRead() {
+        val bytes = epub(listOf("c.html" to "<h1>Chapitre</h1><p>Un.</p>", "d.html" to "<p>Deux.</p>"), spine = listOf("c.html"), mediaType = "text/html")
+        assertEquals("# Chapitre\n\nUn.\n\nDeux.", read(bytes))
+    }
+
+    @Test
+    fun filesWithAnHtmlExtensionAreReadWhateverTheMediaTypeSays() {
+        val bytes = epub(listOf("c.html" to "<p>Un.</p>"), spine = listOf("c.html"), mediaType = "application/octet-stream")
+        assertEquals("Un.", read(bytes))
+    }
+}

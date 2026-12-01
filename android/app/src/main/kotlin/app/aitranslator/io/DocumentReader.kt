@@ -245,6 +245,21 @@ object DocumentReader {
         return parts.joinToString("/")
     }
 
+    private val TOC_NAME = Regex("^(?:toc|nav|ncx|contents?|sommaire|table[-_ ]?(?:des[-_ ]?mati[eè]res|of[-_ ]?contents))\\b", RegexOption.IGNORE_CASE)
+    private val BLANK_LINE = Regex("\\n\\s*\\n")
+    private const val BLOCK_TAGS = "div, p, h1, h2, h3, h4, h5, h6, li, ul, ol, table, blockquote, section"
+
+    /** Absatz- und Bild-Tags eines Kapitels; ohne <p>/<h*> steht der Text in <div>s oder direkt im <body>. */
+    private fun epubTags(soup: org.jsoup.nodes.Document): List<Element> {
+        for (br in soup.select("br")) br.replaceWith(org.jsoup.nodes.TextNode("\n")) // sonst klebt „Wort<br>Wort“ zusammen
+        val tags = soup.select("h1, h2, h3, h4, h5, h6, p, li, blockquote, img, image")
+        fun hasText(list: List<Element>) = list.any { it.tagName() != "img" && it.tagName() != "image" && it.text().isNotBlank() }
+        if (hasText(tags)) return tags
+        val leaves = soup.select("div, img, image").filter { it.tagName() != "div" || it.children().none { child -> child.select(BLOCK_TAGS).isNotEmpty() } }
+        if (hasText(leaves)) return leaves
+        return if (soup.body().text().isNotBlank()) listOf(soup.body()) else leaves
+    }
+
     private fun readEpub(bytes: ByteArray, images: ImageCollector?): String {
         val entries = unzip(bytes)
         val container = entries["META-INF/container.xml"] ?: throw IllegalArgumentException("Keine gültige EPUB-Datei (container.xml fehlt).")
@@ -254,10 +269,20 @@ object DocumentReader {
         val baseDir = opfPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
 
         val manifest = opf.select("manifest > item").associateBy { it.attr("id") }
-        fun isDocument(item: Element) = item.attr("media-type").let { it == "application/xhtml+xml" || it == "text/html" }
+        fun isDocument(item: Element) = item.attr("media-type").lowercase().let { it == "application/xhtml+xml" || it == "text/html" } ||
+            item.attr("href").substringBefore('#').substringAfterLast('.').lowercase() in listOf("xhtml", "html", "htm")
         fun isNav(item: Element) = "nav" in item.attr("properties").split(' ')
-        var items = opf.select("spine > itemref").mapNotNull { manifest[it.attr("idref")] }.filter { isDocument(it) && !isNav(it) }
-        if (items.isEmpty()) items = manifest.values.filter { isDocument(it) && !isNav(it) } // kein brauchbarer Spine
+        // Erst in Lesereihenfolge (Spine), danach alle weiteren Textdateien aus dem Manifest: manche Bücher führen im Spine nur
+        // das Titelblatt, die Kapitel stehen nur im Manifest. Verzeichnisseiten außerhalb des Spine würden doppelt übersetzt.
+        val items = opf.select("spine > itemref").mapNotNull { manifest[it.attr("idref")] }.filter { isDocument(it) && !isNav(it) }.toMutableList()
+        val listed = items.map { resolve(baseDir, it.attr("href")) }.toMutableSet()
+        for (item in manifest.values) {
+            val path = resolve(baseDir, item.attr("href"))
+            if (isDocument(item) && !isNav(item) && path !in listed && !TOC_NAME.containsMatchIn(path.substringAfterLast('/'))) {
+                items.add(item)
+                listed.add(path)
+            }
+        }
 
         val blocks = mutableListOf<String>()
         for (item in items) {
@@ -266,7 +291,7 @@ object DocumentReader {
             val chapterDir = chapterPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
             val soup = Jsoup.parse(String(content, Charsets.UTF_8))
             // img/image stehen in Dokumentreihenfolge zwischen den Textabsätzen: so bleibt ein Bild an seiner Stelle
-            for (tag in soup.select("h1, h2, h3, h4, h5, h6, p, li, blockquote, img, image")) {
+            for (tag in epubTags(soup)) {
                 if (tag.tagName() == "img" || tag.tagName() == "image") {
                     val source = listOf("src", "xlink:href", "href").firstNotNullOfOrNull { tag.attr(it).ifEmpty { null } }
                     if (images != null && source != null) {
@@ -276,6 +301,10 @@ object DocumentReader {
                     continue
                 }
                 if (tag.tagName() == "blockquote" && tag.selectFirst("p") != null) continue // Inhalt kommt über die <p>
+                if (tag.tagName() == "div" || tag.tagName() == "body") { // Text ohne Absatz-Tags: Leerzeile = neuer Absatz, einfacher Umbruch = Leerzeichen
+                    for (part in tag.wholeText().split(BLANK_LINE)) part.replace(SPACES, " ").trim().let { if (it.isNotEmpty()) blocks.add(it) }
+                    continue
+                }
                 val text = tag.text().replace(SPACES, " ").trim()
                 if (text.isEmpty()) continue
                 blocks.add(if (tag.tagName().startsWith("h")) "${"#".repeat(tag.tagName().substring(1).toInt())} $text" else text)
