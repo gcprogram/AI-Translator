@@ -47,6 +47,8 @@ data class Config(
     val maxChunkChars: Int = DEFAULT_CHUNK_CHARS,
     val stream: Boolean = true,
     val useContext: Boolean = true,
+    /** Englisch → Deutsch: „she“ nie als „er“ (Hinweis im Prompt, sonst Ersetzung). */
+    val checkPronouns: Boolean = true,
     val glossaryName: String = DEFAULT_GLOSSARY,
     val backend: String = BACKEND_LMSTUDIO,
     /** Gewählte GGUF-Datei für das Backend auf dem Gerät (Adresse des Dateiwählers) und ihr Anzeigename. */

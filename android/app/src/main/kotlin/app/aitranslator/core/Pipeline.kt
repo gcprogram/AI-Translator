@@ -119,8 +119,16 @@ class TranslationPipeline(
         // Bildplatzhalter sieht das Modell nie: heraus vor dem Übersetzen, danach an dieselbe Stelle zurück
         val split = extractImages(chunk.text)
         if (split.text.isBlank()) return ChunkResult(chunk.index, chunk.text, reinsertImages("", split)) // nur Bilder
-        val (text, warnings) = translateText(split.text, glossary, context, depth = 0, onDelta = onDelta)
+        val (translated, translatedWarnings) = translateText(split.text, glossary, context, depth = 0, onDelta = onDelta)
+        val (text, warnings) = withPronounsFixed(split.text, translated, translatedWarnings)
         return ChunkResult(chunk.index, chunk.text, reinsertImages(restoreHeadings(split.text, text), split), warnings)
+    }
+
+    /** Englisch → Deutsch: „she“ nie als „er“ (siehe Pronouns.kt). */
+    private fun withPronounsFixed(source: String, text: String, warnings: List<String>): Pair<String, List<String>> {
+        if (!config.checkPronouns) return text to warnings
+        val (fixed, count) = fixPronouns(source, text, config.langSource, config.langTarget)
+        return if (count == 0) text to warnings else fixed to (warnings + "$count Pronomen angepasst (er → sie)")
     }
 
     private suspend fun translateText(
@@ -165,7 +173,7 @@ class TranslationPipeline(
         var completion = retryingOnConnectionErrors {
             if (cfg.isTranslateGemma) {
                 backend.complete(
-                    cfg.model, gemmaPrompt(text, cfg.langSource, cfg.langTarget, terms, context),
+                    cfg.model, gemmaPrompt(text, cfg.langSource, cfg.langTarget, terms, context, cfg.checkPronouns),
                     maxTokens = MAX_OUTPUT_TOKENS, temperature = temperature, stop = GEMMA_STOP, onDelta = onDelta,
                 )
             } else {

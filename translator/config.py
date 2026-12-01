@@ -58,6 +58,7 @@ class Config:
     max_chunk_chars: int = 3500
     stream: bool = True  # Übersetzung beim Entstehen anzeigen
     use_context: bool = True  # Vorgängerabschnitt (Original + Übersetzung) als Kontext mitsenden
+    check_pronouns: bool = True  # Englisch → Deutsch: „she“ nie als „er“ (Hinweis im Prompt, sonst Ersetzung)
     glossary_path: str = ""  # leer = dictionary.txt im Programmordner
 
     @property
@@ -90,6 +91,7 @@ class Config:
         self.max_chunk_chars = max(MIN_CHUNK_CHARS, min(MAX_CHUNK_CHARS, chars))
         self.stream = bool(self.stream)
         self.use_context = bool(self.use_context)
+        self.check_pronouns = bool(self.check_pronouns)
         self.glossary_path = str(self.glossary_path or "").strip()
         if not isinstance(self.models, list):
             self.models = []

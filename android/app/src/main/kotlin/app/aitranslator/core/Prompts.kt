@@ -11,12 +11,15 @@ data class ChatMessage(val role: String, val content: String)
 private fun glossaryLines(glossary: Map<String, String>): String =
     glossary.toSortedMap().entries.joinToString("; ") { "${it.key} = ${it.value}" }
 
-private fun gemmaUserTurn(text: String, sourceCode: String, targetCode: String, glossary: Map<String, String>): String {
+private fun gemmaUserTurn(
+    text: String, sourceCode: String, targetCode: String, glossary: Map<String, String>, pronouns: Boolean = false,
+): String {
     val src = Languages.name(sourceCode)
     val tgt = Languages.name(targetCode)
     val srcCode = Languages.normalizeCode(sourceCode)
     val tgtCode = Languages.normalizeCode(targetCode)
-    val terms = if (glossary.isNotEmpty()) "Always translate these terms exactly as given: ${glossaryLines(glossary)}. " else ""
+    val terms = (if (glossary.isNotEmpty()) "Always translate these terms exactly as given: ${glossaryLines(glossary)}. " else "") +
+        (if (pronouns) pronounHint(text, sourceCode, targetCode) else "")
     return "<start_of_turn>user\n" +
         "You are a professional $src ($srcCode) to $tgt ($tgtCode) translator. " +
         "Your goal is to accurately convey the meaning and nuances of the original $src text " +
@@ -32,17 +35,18 @@ private fun gemmaUserTurn(text: String, sourceCode: String, targetCode: String, 
  *
  * Ergänzungen gegenüber dem Original-Template: Markdown soll erhalten bleiben; passende Glossarbegriffe
  * stehen als Satz im Anweisungstext; der Vorgängerabschnitt steht als bereits beantworteter Gesprächszug
- * davor, damit Namen, Anrede und Ton über die Abschnittsgrenze hinweg gleich bleiben.
+ * davor, damit Namen, Anrede und Ton über die Abschnittsgrenze hinweg gleich bleiben. Mit [pronouns] kommt bei
+ * Englisch → Deutsch ein Satz dazu, wenn der Text nur weibliche Pronomen hat (siehe Pronouns.kt).
  */
 fun gemmaPrompt(
     text: String, sourceCode: String, targetCode: String,
-    glossary: Map<String, String> = emptyMap(), context: Context? = null,
+    glossary: Map<String, String> = emptyMap(), context: Context? = null, pronouns: Boolean = false,
 ): String {
     val history = if (context != null) {
-        gemmaUserTurn(context.first, sourceCode, targetCode, glossary) +
+        gemmaUserTurn(context.first, sourceCode, targetCode, glossary, pronouns) +
             "<start_of_turn>model\n${context.second.trim()}<end_of_turn>\n"
     } else ""
-    return history + gemmaUserTurn(text, sourceCode, targetCode, glossary) + "<start_of_turn>model\n"
+    return history + gemmaUserTurn(text, sourceCode, targetCode, glossary, pronouns) + "<start_of_turn>model\n"
 }
 
 fun chatSystemPrompt(template: String, sourceCode: String, targetCode: String, glossary: Map<String, String>): String {

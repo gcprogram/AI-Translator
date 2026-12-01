@@ -62,6 +62,11 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   die Verweise, damit das Modell keine Pfade übersetzt). Beim MD-Export legt `exporters._save_markdown` die Bilder in `<Name>_bilder/bild-<Nr>.<Endung>` neben die Datei und verlinkt sie;
   „MD/TXT umwandeln…“ (`convert_file`) liest sie dadurch mit und schreibt sie in DOCX/PDF/EPUB (Rückgabe: nicht gefundene Verweise, Hinweis im Dialog). **Android:** liest `data:`- und
   Link-Bilder aus MD, Dateiverweise lassen sich über den Dateiwähler nicht auflösen (stehen in `failed`); der MD-Export der App schreibt weiter keine Bilder (Stream statt Ordner).
+- **Pronomen Englisch → Deutsch** (`translator/pronouns.py`, Kotlin `core/Pronouns.kt` in App und Chat-Projekt; Einstellung `check_pronouns`/`checkPronouns`, Standard an): TranslateGemma 4B übersetzt „she“ gelegentlich mit „er“.
+  (1) Hat der Text nur weibliche Pronomen (ganze Wörter: she/her/hers/herself, ohne he/him/his/himself), steht ein Satz im Anweisungstext (`pronoun_hint`, je Gesprächszug einzeln, also auch beim Kontext).
+  (2) Danach ersetzt `fix_pronouns` deterministisch, wenn ein Absatz im Original nur weibliche und in der Übersetzung nur männliche Pronomen hat (er→sie, ihn→sie, ihm→ihr, seine…→ihre…; Absatzweise bei gleicher Absatzzahl, sonst
+  über den Abschnitt). Nicht angefasst werden: „sein“ als Verb (ohne Endung nur vor einem großgeschriebenen Wort ersetzt), Absätze mit irgendeinem weiblichen Pronomen in der Übersetzung („er“ ist dann vermutlich „der Hund“).
+  Die Ersetzung steht als erledigter Hinweis („Repariert: n Pronomen angepasst“). Nur diese Richtung (nicht umgekehrt: „sie“ ist auch Plural und Anrede). Am echten Modell noch nicht geprüft, ob der Prompt-Satz etwas bringt.
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
@@ -98,7 +103,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 139 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 156 Tests, brauchen keinen LM-Studio-Server
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```

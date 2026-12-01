@@ -672,11 +672,14 @@ class TranslatorApp:
         stream_box = ttk.Checkbutton(common, text="Übersetzung beim Entstehen anzeigen", variable=stream)
         use_context = tk.BooleanVar(value=cfg.use_context)
         context = ttk.Checkbutton(common, text="Vorgängerabschnitt als Kontext mitsenden", variable=use_context)
+        check_pronouns = tk.BooleanVar(value=cfg.check_pronouns)
+        pronouns = ttk.Checkbutton(common, text="Englisch → Deutsch: „she“ nie als „er“ (Hinweis, sonst Ersetzung)", variable=check_pronouns)
         prompt = tk.Text(common, height=5, width=48, wrap=tk.WORD); prompt.insert("1.0", cfg.translation_prompt)
         row(common, "Teilstücklänge (Zeichen):", 0, chunk)
         row(common, "Kontext:", 1, context)
         row(common, "Anzeige:", 2, stream_box)
-        row(common, "Prompt (nicht TranslateGemma):", 3, prompt)
+        row(common, "Pronomen:", 3, pronouns)
+        row(common, "Prompt (nicht TranslateGemma):", 4, prompt)
 
         def load_models() -> None:
             client = LLMClient(normalize_server_url(url.get()), key.get())
@@ -702,7 +705,7 @@ class TranslatorApp:
             cfg.backend, cfg.local_model = backend.get(), local_model.get()
             cfg.server_url, cfg.api_key = url.get(), key.get()
             cfg.model, cfg.max_chunk_chars = model.get().strip(), chars
-            cfg.stream, cfg.use_context = stream.get(), use_context.get()
+            cfg.stream, cfg.use_context, cfg.check_pronouns = stream.get(), use_context.get(), check_pronouns.get()
             cfg.translation_prompt = prompt.get("1.0", tk.END).strip()
             cfg.save()
             win.destroy()

@@ -14,6 +14,7 @@ from .images import extract_images, reinsert_images, remove_image_tokens
 from .glossary import GLOSSARY_PATH, load_glossary, merge_glossary, missing_terms, parse_glossary, \
     relevant_terms, save_glossary
 from .llm_client import LLMClient, LLMError, Completion
+from .pronouns import fix_pronouns
 from .prompts import GEMMA_STOP, Context, chat_messages, chat_system_prompt, gemma_prompt, glossary_request
 
 log = logging.getLogger(__name__)
@@ -212,6 +213,7 @@ class TranslationPipeline:
         if not split.text.strip():  # nur Bilder: kein Modellaufruf nötig
             return ChunkResult(chunk.index, chunk.text, reinsert_images("", split))
         text, warnings = self._translate_text(split.text, glossary, context, depth=0, on_delta=on_delta)
+        text, warnings = self._fix_pronouns(split.text, text, warnings)
         text = reinsert_images(restore_headings(split.text, text), split)
         if warnings:
             log.warning("Abschnitt %d: %s", chunk.index, "; ".join(warnings))
@@ -227,7 +229,17 @@ class TranslationPipeline:
         warnings = self._check(split.text, Completion(text, "stop"), relevant_terms(glossary, split.text))
         if not any(w.startswith("Absatzzahl") for w in warnings):
             warnings.insert(0, REPAIRED_PREFIX + "Abschnitt in kleinen Gruppen neu übersetzt")
+        text, warnings = self._fix_pronouns(split.text, text, warnings)
         return ChunkResult(chunk.index, chunk.text, reinsert_images(restore_headings(split.text, text), split), warnings)
+
+    def _fix_pronouns(self, source: str, text: str, warnings: list[str]) -> tuple[str, list[str]]:
+        """Englisch → Deutsch: „she“ nie als „er“ (siehe pronouns.py). Die Ersetzung steht als erledigter Hinweis in der Liste."""
+        if not self.config.check_pronouns:
+            return text, warnings
+        fixed, count = fix_pronouns(source, text, self.config.lang_source, self.config.lang_target)
+        if not count:
+            return text, warnings
+        return fixed, warnings + [REPAIRED_PREFIX + f"{count} Pronomen angepasst (er → sie)"]
 
     @staticmethod
     def _paragraph_groups(paragraphs: list[str]) -> list[list[str]]:
@@ -304,7 +316,7 @@ class TranslationPipeline:
         def call() -> Completion:
             if cfg.is_translategemma:
                 return self.client.complete(
-                    cfg.model, gemma_prompt(text, cfg.lang_source, cfg.lang_target, terms, context),
+                    cfg.model, gemma_prompt(text, cfg.lang_source, cfg.lang_target, terms, context, cfg.check_pronouns),
                     max_tokens=MAX_OUTPUT_TOKENS, temperature=temperature, stop=GEMMA_STOP, **extra,
                 )
             system = chat_system_prompt(cfg.translation_prompt, cfg.lang_source, cfg.lang_target, terms)
