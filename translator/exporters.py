@@ -11,6 +11,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import quote
 
 from .images import ImageAsset, extension_for_mime, image_id_of_line, sniff_size
 from .languages import normalize_code
@@ -117,10 +118,35 @@ def split_chapters(blocks: list[Block], title: str) -> list[tuple[str, list[Bloc
     return chapters
 
 
-# TXT und MD sind einzelne Textdateien: Bilder haben dort keinen Platz und entfallen.
-def to_markdown(blocks: list[Block]) -> str:
-    return "\n\n".join(f"{'#' * b.level} {b.text}" if b.kind == "heading" else b.text
-                        for b in blocks if b.kind != "image") + "\n"
+# TXT ist eine einzelne Textdatei: Bilder haben dort keinen Platz und entfallen. Markdown verweist auf Bilddateien neben der Datei.
+def to_markdown(blocks: list[Block], image_link=None) -> str:
+    """`image_link(Block)` liefert die Zeile für ein Bild (oder None: weglassen); ohne bleiben Bilder weg."""
+    parts = []
+    for b in blocks:
+        if b.kind == "image":
+            line = image_link(b) if image_link else None
+            if line:
+                parts.append(line)
+        else:
+            parts.append(f"{'#' * b.level} {b.text}" if b.kind == "heading" else b.text)
+    return "\n\n".join(parts) + "\n"
+
+
+def _save_markdown(blocks: list[Block], path: Path, images: ImageLookup) -> None:
+    """Bilder liegen im Ordner `<Name>_bilder` neben der Datei (`bild-<Nr>.<Endung>`); der Text verweist darauf."""
+    folder = path.with_name(f"{path.stem}_bilder")
+
+    def link(block: Block) -> str | None:
+        asset = images(block.image_id)
+        extension = extension_for_mime(asset.mime) if asset is not None else "bin"
+        if asset is None or extension == "bin":
+            return None
+        folder.mkdir(exist_ok=True)
+        name = f"bild-{block.image_id}.{extension}"
+        (folder / name).write_bytes(asset.data)
+        return f"![Bild {block.image_id}]({quote(folder.name)}/{name})"
+
+    path.write_text(to_markdown(blocks, link), encoding="utf-8")
 
 
 def to_plain_text(blocks: list[Block]) -> str:
@@ -130,7 +156,7 @@ def to_plain_text(blocks: list[Block]) -> str:
 def save_document(content: str, path: Path | str, language: str = "de", title: str | None = None,
                   images: ImageLookup | None = None) -> None:
     """`images` liefert zu einer Bild-Nummer das Bild. In DOCX, PDF und EPUB stehen die Bilder an der Stelle ihres Platzhalters
-    `[[Bild n]]`; TXT und MD lassen sie weg."""
+    `[[Bild n]]`; Markdown legt sie als Dateien in den Ordner `<Name>_bilder` und verweist darauf, TXT lässt sie weg."""
     images = images or (lambda _id: None)
     path = Path(path)
     blocks = parse_blocks(content)
@@ -143,7 +169,7 @@ def save_document(content: str, path: Path | str, language: str = "de", title: s
     elif ext == ".epub":
         _save_epub(blocks, path, title, normalize_code(language), images)
     elif ext == ".md":
-        path.write_text(to_markdown(blocks), encoding="utf-8")
+        _save_markdown(blocks, path, images)
     else:
         path.write_text(to_plain_text(blocks), encoding="utf-8")
 

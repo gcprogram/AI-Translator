@@ -9,7 +9,8 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .chunking import heading_level
-from .images import ImageCollector, image_id_of_line, image_token, is_remote_source, mime_for_extension, sniff_mime
+from .images import (MAX_IMAGE_BYTES, ImageCollector, image_id_of_line, image_token, is_remote_source, mime_for_extension,
+                     sniff_mime)
 
 log = logging.getLogger(__name__)
 
@@ -32,12 +33,12 @@ _MIN_IMAGE_POINTS = 20
 
 
 def read_document(path: Path | str, images: ImageCollector | None = None) -> str:
-    """Mit `images` werden Bilder aus EPUB, DOCX und PDF gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle im
-    Text; ohne bleiben sie unberücksichtigt."""
+    """Mit `images` werden Bilder aus EPUB, DOCX, PDF und Markdown gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle
+    im Text; ohne bleiben sie unberücksichtigt."""
     path = Path(path)
     ext = path.suffix.lower()
     readers = {
-        ".txt": lambda: _read_text(path), ".md": lambda: _read_text(path), ".pdf": lambda: _read_pdf(path, images),
+        ".txt": lambda: _read_text(path), ".md": lambda: _read_markdown(path, images), ".pdf": lambda: _read_pdf(path, images),
         ".docx": lambda: _read_docx(path, images), ".epub": lambda: _read_epub(path, images),
     }
     if ext not in readers:
@@ -58,6 +59,53 @@ def _read_text(path: Path) -> str:
         except UnicodeDecodeError:
             continue
     return _normalize_newlines(raw.decode("utf-8", errors="replace"))
+
+
+# Bilder in Markdown: ![Text](Adresse "Titel"), mit Verweis darum ([![Text](Bild)](Ziel)) oder als HTML <img src="…">
+_MD_TITLE = r"""(?:\s+(?:"[^"]*"|'[^']*'))?"""
+_MD_IMAGE = re.compile(
+    rf"\[\s*!\[[^\]]*\]\(\s*(?:<(?P<l1>[^>]*)>|(?P<l2>[^)\s]*)){_MD_TITLE}\s*\)\s*\]\([^)]*\)"
+    rf"|!\[[^\]]*\]\(\s*(?:<(?P<p1>[^>]*)>|(?P<p2>[^)\s]*)){_MD_TITLE}\s*\)"
+    r"""|<img\b[^>]*?\bsrc\s*=\s*(?:"(?P<h1>[^"]*)"|'(?P<h2>[^']*)')[^>]*>""", re.IGNORECASE)
+_MD_SOURCE_GROUPS = ("l1", "l2", "p1", "p2", "h1", "h2")
+
+
+def _markdown_image(source: str, folder: Path, images: ImageCollector) -> int | None:
+    """Nummer des Bildes zu einem Verweis in Markdown: eingebettet, im Netz oder als Datei (relativ zur MD-Datei)."""
+    source = source.strip()
+    if is_remote_source(source):
+        return images.add_source(source)
+    try:
+        file = folder / unquote(source.split("#")[0].split("?")[0])
+        data = file.read_bytes() if file.is_file() and file.stat().st_size <= MAX_IMAGE_BYTES else b""
+    except OSError:
+        data = b""
+    mime = sniff_mime(data) if data else None
+    if mime is None:
+        images.failed.append(source[:200])  # Datei fehlt oder ist kein Bild
+        return None
+    return images.add(data, mime)
+
+
+def _read_markdown(path: Path, images: ImageCollector | None) -> str:
+    """Wie Text; Bilder (`![](…)`, `<img>`) werden zu eigenen Absätzen `[[Bild n]]`. Ohne `images` entfallen sie, damit das
+    Sprachmodell keine Dateipfade übersetzt. Ein Bild mitten im Absatz steht dahinter."""
+    out: list[str] = []
+    for paragraph in re.split(r"\n[ \t]*\n", _read_text(path)):
+        sources: list[str] = []
+
+        def take(match: re.Match) -> str:
+            sources.append(next((match.group(name) for name in _MD_SOURCE_GROUPS if match.group(name)), ""))
+            return ""
+
+        cleaned = "\n".join(line for line in _MD_IMAGE.sub(take, paragraph).splitlines() if line.strip())
+        if cleaned.strip():
+            out.append(cleaned)
+        for source in sources:
+            image_id = _markdown_image(source, path.parent, images) if images is not None and source else None
+            if image_id is not None:
+                out.append(image_token(image_id))
+    return "\n\n".join(out)
 
 
 def _join_paragraphs(paragraphs: list[str]) -> str:

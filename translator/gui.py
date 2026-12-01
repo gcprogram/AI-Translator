@@ -320,12 +320,13 @@ class TranslatorApp:
         if not target:
             return
         try:
-            convert_file(source, target, self.config.lang_target)
+            failed = convert_file(source, target, self.config.lang_target)
         except Exception as exc:
             log.exception("Umwandeln fehlgeschlagen")
             messagebox.showerror("Fehler", f"Umwandeln fehlgeschlagen: {exc}")
         else:
-            messagebox.showinfo("Gespeichert", target)
+            note = f"\n\n{len(failed)} Bild(er) waren nicht zu finden oder zu laden und fehlen." if failed else ""
+            messagebox.showinfo("Gespeichert", target + note)
 
     # --- Abschnitte in den Textfeldern -------------------------------------------------------
 

@@ -30,12 +30,13 @@ object DocumentReader {
 
     /**
      * [fileName] bestimmt das Format (nur die Endung zählt). Wirft [IllegalArgumentException] bei unbekanntem Format.
-     * Mit [images] werden Bilder aus EPUB und DOCX gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle im Text;
+     * Mit [images] werden Bilder aus EPUB, DOCX und Markdown gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle im Text;
      * ohne bleiben sie unberücksichtigt. Aus PDF kommen Bilder ab einer Mindestgröße (keine Linien, Masken, Zierpunkte).
      */
     fun read(fileName: String, bytes: ByteArray, images: ImageCollector? = null): String {
         val text = when (val ext = extensionOf(fileName)) {
-            "txt", "md" -> readText(bytes)
+            "txt" -> readText(bytes)
+            "md" -> readMarkdown(readText(bytes), images)
             "pdf" -> readPdf(bytes, images)
             "docx" -> readDocx(bytes, images)
             "epub" -> readEpub(bytes, images)
@@ -56,6 +57,44 @@ object DocumentReader {
         }
         // Windows-Zeilenenden (\r\n) und alte Mac-Enden (\r) zu \n: Absätze erkennt der Rest nur an Leerzeilen (\n\n)
         return text.replace("\r\n", "\n").replace('\r', '\n')
+    }
+
+    // --- Markdown-Bilder -----------------------------------------------------------------------
+
+    // ![Text](Adresse "Titel"), mit Verweis darum ([![Text](Bild)](Ziel)) oder als HTML <img src="…">; Gruppen 1–6 = Adresse
+    private const val MD_TITLE = """(?:\s+(?:"[^"]*"|'[^']*'))?"""
+    private val MD_IMAGE = Regex(
+        """\[\s*!\[[^\]]*\]\(\s*(?:<([^>]*)>|([^)\s]*))$MD_TITLE\s*\)\s*\]\([^)]*\)""" +
+            """|!\[[^\]]*\]\(\s*(?:<([^>]*)>|([^)\s]*))$MD_TITLE\s*\)""" +
+            """|<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Wie Text; Bilder werden zu eigenen Absätzen `[[Bild n]]` (ein Bild mitten im Absatz steht dahinter). Eingebettete (`data:`)
+     * und verlinkte Bilder kommen mit; Dateiverweise neben der Datei lassen sich über den Dateiwähler nicht auflösen und stehen in
+     * `failed`. Ohne [images] entfallen die Verweise, damit das Sprachmodell keine Dateipfade übersetzt.
+     */
+    private fun readMarkdown(text: String, images: ImageCollector?): String {
+        val out = mutableListOf<String>()
+        for (paragraph in text.split(Regex("\n[ \t]*\n"))) {
+            val sources = mutableListOf<String>()
+            val replaced = MD_IMAGE.replace(paragraph) { match ->
+                sources += (1..6).firstNotNullOfOrNull { match.groupValues[it].ifEmpty { null } } ?: ""
+                ""
+            }
+            val cleaned = replaced.lines().filter { it.isNotBlank() }.joinToString("\n")
+            if (cleaned.isNotBlank()) out.add(cleaned)
+            if (images == null) continue
+            for (raw in sources) {
+                val source = raw.trim()
+                if (source.isEmpty()) continue
+                val loadable = source.startsWith("data:") || source.startsWith("http://") || source.startsWith("https://") || source.startsWith("//")
+                val id = if (loadable) images.addSource(source) else { images.failed += source.take(200); null }
+                if (id != null) out.add(imageToken(id))
+            }
+        }
+        return out.joinToString("\n\n")
     }
 
     // --- PDF ---------------------------------------------------------------------------------

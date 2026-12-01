@@ -57,7 +57,11 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 - **Bildquellen**: Neben Bildern aus dem Archiv (EPUB/DOCX/PDF) liest der Leser eingebettete `data:`-Bilder (Base64, auch prozentkodiertes SVG) und lädt verlinkte
   `http(s)://`-Bilder aus EPUB (`img`/SVG-`image`) und DOCX (Beziehung mit `TargetMode External`) herunter (`images.ImageCollector.add_source`, Kotlin `addSource`/`downloadImage`):
   nur http/https, 20 s und 25 MB je Bild, höchstens 300 Downloads je Dokument, jede Adresse einmal; Nicht-Bilder (Inhalt wird geprüft) und Fehler werden übersprungen und stehen in
-  `ImageCollector.failed` (Hinweis am Ende des Laufs). Abschaltbar im Code (`download=False`), noch nicht in den Einstellungen. TXT/MD haben weiterhin keine Bilder.
+  `ImageCollector.failed` (Hinweis am Ende des Laufs). Abschaltbar im Code (`download=False`), noch nicht in den Einstellungen. TXT hat keine Bilder.
+  **Markdown mit Bildern:** Beim Lesen werden `![](…)` (auch mit Titel, `<Pfad mit Leerzeichen>`, Verweis darum) und `<img src>` zu `[[Bild n]]` (Datei neben der MD-Datei, `data:`, Link; ohne Sammlung entfallen
+  die Verweise, damit das Modell keine Pfade übersetzt). Beim MD-Export legt `exporters._save_markdown` die Bilder in `<Name>_bilder/bild-<Nr>.<Endung>` neben die Datei und verlinkt sie;
+  „MD/TXT umwandeln…“ (`convert_file`) liest sie dadurch mit und schreibt sie in DOCX/PDF/EPUB (Rückgabe: nicht gefundene Verweise, Hinweis im Dialog). **Android:** liest `data:`- und
+  Link-Bilder aus MD, Dateiverweise lassen sich über den Dateiwähler nicht auflösen (stehen in `failed`); der MD-Export der App schreibt weiter keine Bilder (Stream statt Ordner).
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
@@ -94,7 +98,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 131 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 139 Tests, brauchen keinen LM-Studio-Server
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```

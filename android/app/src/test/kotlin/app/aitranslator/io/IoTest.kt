@@ -248,6 +248,37 @@ class EpubRemoteImagesTest {
     }
 }
 
+class MarkdownImagesTest {
+    private val png1 = fakePng(300, 200, 1)
+    private val data = java.util.Base64.getEncoder().encodeToString(png1)
+
+    @Test
+    fun embeddedAndLinkedImagesStandWhereTheyWere() {
+        val md = "# Titel\n\nVorher.\n\n![Bild](data:image/png;base64,$data \"Titel\")\n\n![](https://example.test/b.png)\n\n" +
+            "<img src=\"https://example.test/b.png\" width=\"50\">\n\nNachher.\n"
+        val collector = ImageCollector(fetch = { ImageAsset(fakePng(60, 60, 2), "image/png") })
+        assertEquals("# Titel\n\nVorher.\n\n[[Bild 1]]\n\n[[Bild 2]]\n\n[[Bild 2]]\n\nNachher.", DocumentReader.read("t.md", md.toByteArray(), collector))
+        assertArrayEquals(png1, collector.images.getValue(1).bytes)
+        assertTrue(collector.failed.isEmpty())
+    }
+
+    @Test
+    fun imageInsideAParagraphAndImageWithLink() {
+        val md = "Text vor ![x](data:image/png;base64,$data) und danach.\n\n[![klick](data:image/png;base64,$data)](https://example.test/ziel)\n"
+        val collector = ImageCollector()
+        assertEquals("Text vor  und danach.\n\n[[Bild 1]]\n\n[[Bild 1]]", DocumentReader.read("t.md", md.toByteArray(), collector))
+    }
+
+    @Test
+    fun fileReferencesCannotBeResolvedAndAreListed() {
+        val md = "Eins.\n\n![](bilder/a.png)\n\nZwei.\n"
+        val collector = ImageCollector()
+        assertEquals("Eins.\n\nZwei.", DocumentReader.read("t.md", md.toByteArray(), collector))
+        assertEquals(listOf("bilder/a.png"), collector.failed)
+        assertEquals("Eins.\n\nZwei.", DocumentReader.read("t.md", md.toByteArray())) // ohne Sammlung: keine Dateipfade im Text
+    }
+}
+
 class DocxImagesTest {
     @Test
     fun docxWithImageRoundTrips() {

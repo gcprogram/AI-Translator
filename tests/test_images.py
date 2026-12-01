@@ -334,6 +334,91 @@ class ImageSourceTest(unittest.TestCase):
         self.assertEqual(collector.images[1].data, self.data)
 
 
+class MarkdownImagesTest(unittest.TestCase):
+    """Bilder in Markdown: lesen (Datei neben der MD-Datei, data:, Link, <img>), schreiben (Ordner) und umwandeln."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.a = png(120, 80, "red")
+        self.b = png(60, 60, "green")
+        (self.dir / "bilder").mkdir()
+        (self.dir / "bilder" / "a.png").write_bytes(self.a)
+        (self.dir / "bilder" / "mit leerzeichen.png").write_bytes(self.b)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_md(self, text, name="t.md"):
+        (self.dir / name).write_text(text, encoding="utf-8")
+        return self.dir / name
+
+    def test_reads_files_next_to_the_md_in_place(self):
+        path = self.write_md('# Titel\n\nVorher.\n\n![Bild](bilder/a.png "Titel")\n\n![x](<bilder/mit leerzeichen.png>)\n\nNachher.\n')
+        collector = ImageCollector()
+        text = read_document(path, collector)
+        self.assertEqual(text, "# Titel\n\nVorher.\n\n[[Bild 1]]\n\n[[Bild 2]]\n\nNachher.")
+        self.assertEqual((collector.images[1].data, collector.images[2].data), (self.a, self.b))
+        self.assertEqual(collector.failed, [])
+
+    def test_percent_encoded_path_data_uri_link_and_html_img(self):
+        import base64
+        uri = "data:image/png;base64," + base64.b64encode(self.a).decode()
+        path = self.write_md(f"Eins.\n\n![](bilder/mit%20leerzeichen.png)\n\n![e]({uri})\n\n"
+                             '<img src="https://example.test/c.png" width="50">\n\nZwei.\n')
+        collector = ImageCollector(fetch=lambda url: (self.a, "image/png"))
+        text = read_document(path, collector)
+        self.assertEqual(text, "Eins.\n\n[[Bild 1]]\n\n[[Bild 2]]\n\n[[Bild 2]]\n\nZwei.")  # gleiche Bilder: gleiche Nummer
+        self.assertEqual(collector.images[1].data, self.b)
+
+    def test_image_inside_a_paragraph_and_image_with_link(self):
+        path = self.write_md("Text vor ![x](bilder/a.png) und danach.\n\n[![klick](bilder/a.png)](https://example.test/ziel)\n")
+        collector = ImageCollector()
+        text = read_document(path, collector)
+        self.assertEqual(text, "Text vor  und danach.\n\n[[Bild 1]]\n\n[[Bild 1]]")
+
+    def test_missing_file_is_listed_and_without_collector_references_vanish(self):
+        path = self.write_md("Eins.\n\n![](fehlt.png)\n\n![](notiz.txt)\n\nZwei.\n")
+        (self.dir / "notiz.txt").write_text("kein Bild")
+        collector = ImageCollector()
+        self.assertEqual(read_document(path, collector), "Eins.\n\nZwei.")
+        self.assertEqual(collector.failed, ["fehlt.png", "notiz.txt"])
+        self.assertEqual(read_document(path), "Eins.\n\nZwei.")  # sonst würde das Modell Dateipfade übersetzen
+
+    def test_save_md_writes_an_image_folder_and_links_to_it(self):
+        out = self.dir / "Mein Buch.md"
+        lookup = {3: ImageAsset(self.a, "image/png"), 5: ImageAsset(b"x", "application/octet-stream")}.get
+        save_document("# Buch\n\nVor.\n\n[[Bild 3]]\n\nMitte.\n\n[[Bild 5]]\n\n[[Bild 9]]\n\nNach.", out, "de", images=lookup)
+        self.assertEqual(out.read_text(encoding="utf-8"),
+                         "# Buch\n\nVor.\n\n![Bild 3](Mein%20Buch_bilder/bild-3.png)\n\nMitte.\n\nNach.\n")  # 5 unbrauchbar, 9 fehlt: weggelassen
+        self.assertEqual((self.dir / "Mein Buch_bilder" / "bild-3.png").read_bytes(), self.a)
+        self.assertEqual([p.name for p in (self.dir / "Mein Buch_bilder").iterdir()], ["bild-3.png"])
+
+    def test_md_without_images_makes_no_folder(self):
+        save_document("# Buch\n\nNur Text.", self.dir / "x.md", "de")
+        self.assertFalse((self.dir / "x_bilder").exists())
+
+    def test_saved_md_reads_back_with_its_images(self):
+        out = self.dir / "r.md"
+        save_document("Vor.\n\n[[Bild 7]]\n\nNach.", out, "de", images={7: ImageAsset(self.a, "image/png")}.get)
+        collector = ImageCollector()
+        self.assertEqual(read_document(out, collector), "Vor.\n\n[[Bild 1]]\n\nNach.")
+        self.assertEqual(collector.images[1].data, self.a)
+
+    def test_convert_md_to_docx_epub_and_pdf_keeps_the_images(self):
+        from translator.convert import convert_file
+        source = self.write_md("# Titel\n\nVor dem Bild.\n\n![](bilder/a.png)\n\nNach dem Bild.\n\n![](fehlt.png)\n")
+        for ext in (".docx", ".epub", ".pdf"):
+            failed = convert_file(source, self.dir / f"o{ext}", "de")
+            self.assertEqual(failed, ["fehlt.png"])
+            back = ImageCollector()
+            text = read_document(self.dir / f"o{ext}", back)
+            self.assertEqual(len(back.images), 1, ext)
+            self.assertIn("[[Bild 1]]", text, ext)
+        self.assertEqual(convert_file(source, self.dir / "o2.md", "de"), ["fehlt.png"])  # MD -> MD legt den Ordner neu an
+        self.assertEqual((self.dir / "o2_bilder" / "bild-1.png").read_bytes(), self.a)
+
+
 class ImageExportTest(unittest.TestCase):
     CONTENT = "# Buch\n\nVor dem Bild.\n\n[[Bild 1]]\n\nNach dem Bild.\n\n[[Bild 1]]\n\n[[Bild 9]]"
 
