@@ -181,8 +181,7 @@ class EpubImagesTest {
         <item id="b" href="text/b.xhtml" media-type="application/xhtml+xml"/></manifest>
         <spine><itemref idref="a"/><itemref idref="b"/></spine></package>"""
     private val chapterA = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Eins</h1><p><img src="../images/one.png" alt="x"/></p>
-        <p>Text vor dem Bild.</p><img src="../images/two.png"/><p>Text danach.</p><img src="../images/missing.png"/>
-        <img src="https://example.com/remote.png"/><img src="data:image/png;base64,AAAA"/></body></html>"""
+        <p>Text vor dem Bild.</p><img src="../images/two.png"/><p>Text danach.</p><img src="../images/missing.png"/></body></html>"""
     private val chapterB = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h2>Zwei</h2>
         <img src="/OPS/images/one.png"/><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="../images/two.png"/></svg>
         <p>Ende.</p></body></html>"""
@@ -208,6 +207,44 @@ class EpubImagesTest {
     @Test
     fun withoutCollectorImagesAreIgnoredAsBefore() {
         assertEquals("# Eins\n\nText vor dem Bild.\n\nText danach.\n\n## Zwei\n\nEnde.", DocumentReader.read("b.epub", epub))
+    }
+}
+
+class EpubRemoteImagesTest {
+    private val png1 = fakePng(300, 200, 1)
+    private val png2 = fakePng(50, 50, 2)
+    private val container = """<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OPS/book.opf" media-type="x"/></rootfiles></container>"""
+    private val opf = """<package xmlns="http://www.idpf.org/2007/opf"><manifest>
+        <item id="a" href="a.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"""
+
+    private fun epub(chapter: String) = zipBytes(
+        "META-INF/container.xml" to container.toByteArray(), "OPS/book.opf" to opf.toByteArray(), "OPS/a.xhtml" to chapter.toByteArray(),
+    )
+
+    @Test
+    fun embeddedAndLinkedImagesStandWhereTheyWere() {
+        val data = java.util.Base64.getEncoder().encodeToString(png1)
+        val chapter = """<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>Eins</h1><p>Eins.</p><p><img src="data:image/png;base64,$data"/></p>
+            <p>Zwei.</p><p><img src="https://example.test/b.png"/></p><p>Drei.</p><p><img src="https://example.test/fehlt.png"/></p><p>Vier.</p></body></html>"""
+        val collector = ImageCollector(fetch = { url -> if (url.endsWith("b.png")) ImageAsset(png2, "image/png") else null })
+        val text = DocumentReader.read("b.epub", epub(chapter), collector)
+        assertEquals("# Eins\n\nEins.\n\n[[Bild 1]]\n\nZwei.\n\n[[Bild 2]]\n\nDrei.\n\nVier.", text)
+        assertArrayEquals(png1, collector.images.getValue(1).bytes)
+        assertArrayEquals(png2, collector.images.getValue(2).bytes)
+        assertEquals(listOf("https://example.test/fehlt.png"), collector.failed)
+    }
+
+    @Test
+    fun docxWithALinkedPicture() {
+        val ns = """xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""""
+        val document = """<w:document $ns><w:body><w:p><w:r><w:t>Davor.</w:t></w:r></w:p>
+            <w:p><w:r><w:drawing><a:blip r:link="rId9"/></w:drawing></w:r></w:p><w:p><w:r><w:t>Danach.</w:t></w:r></w:p></w:body></w:document>"""
+        val rels = """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship Id="rId9" Type="image" Target="https://example.test/c.png" TargetMode="External"/></Relationships>"""
+        val bytes = zipBytes("word/document.xml" to document.toByteArray(), "word/_rels/document.xml.rels" to rels.toByteArray())
+        val collector = ImageCollector(fetch = { url -> if (url.endsWith("c.png")) ImageAsset(png1, "image/png") else null })
+        assertEquals("Davor.\n\n[[Bild 1]]\n\nDanach.", DocumentReader.read("l.docx", bytes, collector))
+        assertArrayEquals(png1, collector.images.getValue(1).bytes)
     }
 }
 

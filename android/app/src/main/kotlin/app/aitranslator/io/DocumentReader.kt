@@ -3,6 +3,7 @@ package app.aitranslator.io
 import app.aitranslator.core.ImageCollector
 import app.aitranslator.core.WS
 import app.aitranslator.core.imageToken
+import app.aitranslator.core.isRemoteSource
 import app.aitranslator.core.mimeForExtension
 import app.aitranslator.core.sniffMime
 import app.aitranslator.core.joinParagraphs
@@ -118,15 +119,17 @@ object DocumentReader {
     }
 
     /** Beziehungs-Nummer -> Zielpfad (z. B. rId5 -> word/media/image1.png). */
-    private fun docxRelationships(entries: Map<String, ByteArray>): Map<String, String> {
-        val bytes = entries["word/_rels/document.xml.rels"] ?: return emptyMap()
+    private fun docxRelationships(entries: Map<String, ByteArray>): Pair<Map<String, String>, Map<String, String>> {
+        val bytes = entries["word/_rels/document.xml.rels"] ?: return emptyMap<String, String>() to emptyMap()
         val nodes = parseXml(bytes).getElementsByTagName("Relationship")
         val rels = mutableMapOf<String, String>()
+        val external = mutableMapOf<String, String>() // verlinkte Bilder: Nummer -> Adresse
         for (i in 0 until nodes.length) {
             val rel = nodes.item(i) as org.w3c.dom.Element
             if (rel.getAttribute("TargetMode") != "External") rels[rel.getAttribute("Id")] = resolve("word/", rel.getAttribute("Target"))
+            else external[rel.getAttribute("Id")] = rel.getAttribute("Target")
         }
-        return rels
+        return rels to external
     }
 
     /** Beziehungs-Nummern der Bilder in einem Absatz (DrawingML und älteres VML). */
@@ -134,7 +137,11 @@ object DocumentReader {
         val element = paragraph as org.w3c.dom.Element
         val ids = mutableListOf<String>()
         val blips = element.getElementsByTagNameNS("*", "blip")
-        for (i in 0 until blips.length) (blips.item(i) as org.w3c.dom.Element).getAttributeNS(R, "embed").takeIf { it.isNotEmpty() }?.let(ids::add)
+        for (i in 0 until blips.length) {
+            val blip = blips.item(i) as org.w3c.dom.Element
+            // eingebettet (embed) oder nur verlinkt (link)
+            listOf("embed", "link").firstNotNullOfOrNull { blip.getAttributeNS(R, it).takeIf { id -> id.isNotEmpty() } }?.let(ids::add)
+        }
         val vml = element.getElementsByTagNameNS("*", "imagedata")
         for (i in 0 until vml.length) (vml.item(i) as org.w3c.dom.Element).getAttributeNS(R, "id").takeIf { it.isNotEmpty() }?.let(ids::add)
         return ids
@@ -155,7 +162,7 @@ object DocumentReader {
 
     private fun readDocx(bytes: ByteArray, images: ImageCollector?): String {
         val entries = unzip(bytes)
-        val relationships = if (images != null) docxRelationships(entries) else emptyMap()
+        val (relationships, externalLinks) = if (images != null) docxRelationships(entries) else emptyMap<String, String>() to emptyMap()
         val documentXml = entries["word/document.xml"] ?: throw IllegalArgumentException("Keine gültige DOCX-Datei (word/document.xml fehlt).")
         val styles = styleNames(entries)
         val body = parseXml(documentXml).getElementsByTagNameNS(W, "body").item(0)
@@ -173,7 +180,9 @@ object DocumentReader {
                     if (text.isNotEmpty()) blocks.add(headingPrefix(item, styles) + text)
                     if (images != null) {
                         for (id in embeddedImageIds(item)) {
-                            relationships[id]?.let { path -> addImage(images, path, entries) }?.let { blocks.add(it) }
+                            val token = relationships[id]?.let { path -> addImage(images, path, entries) }
+                                ?: externalLinks[id]?.let { link -> images.addSource(link)?.let(::imageToken) }
+                            if (token != null) blocks.add(token)
                         }
                     }
                 }
@@ -221,8 +230,9 @@ object DocumentReader {
             for (tag in soup.select("h1, h2, h3, h4, h5, h6, p, li, blockquote, img, image")) {
                 if (tag.tagName() == "img" || tag.tagName() == "image") {
                     val source = listOf("src", "xlink:href", "href").firstNotNullOfOrNull { tag.attr(it).ifEmpty { null } }
-                    if (images != null && source != null && !source.startsWith("data:") && "://" !in source) {
-                        addImage(images, resolve(chapterDir, source), entries)?.let { blocks.add(it) }
+                    if (images != null && source != null) {
+                        if (isRemoteSource(source)) images.addSource(source)?.let { blocks.add(imageToken(it)) } // data:-Bild (Base64) oder Link ins Netz
+                        else addImage(images, resolve(chapterDir, source), entries)?.let { blocks.add(it) }
                     }
                     continue
                 }

@@ -3,12 +3,24 @@ nie: `extract_images` nimmt sie vor dem Übersetzen heraus, `reinsert_images` se
 zurück (entspricht core/Images.kt der Android-App)."""
 from __future__ import annotations
 
+import base64
 import hashlib
+import http.client
+import logging
 import re
 import struct
+import urllib.request
 from dataclasses import dataclass, field
+from typing import Callable
+from urllib.parse import unquote, unquote_to_bytes, urlparse
 
 from .chunking import split_paragraphs
+
+log = logging.getLogger(__name__)
+
+MAX_IMAGE_BYTES = 25 * 1024 * 1024  # größere Antworten sind kein Buchbild
+MAX_DOWNLOADS = 300                 # Obergrenze je Dokument (ein Buch mit Tausenden Links soll nicht ewig laden)
+DOWNLOAD_TIMEOUT = 20               # Sekunden je Bild
 
 _TOKEN = re.compile(r"\[\[Bild (\d+)\]\]")
 _TOKEN_LINE = re.compile(r"^\[\[Bild (\d+)\]\]$")
@@ -81,11 +93,83 @@ def reinsert_images(translation: str, split: SplitImages) -> str:
     return "\n\n".join(result)
 
 
+def is_remote_source(source: str) -> bool:
+    """Ein Bildverweis, der nicht im Dokument liegt: eingebettet (`data:`) oder im Netz (`http(s)://`, `//host/…`)."""
+    return source.startswith(("data:", "//")) or "://" in source
+
+
+def decode_data_uri(uri: str) -> tuple[bytes, str] | None:
+    """`data:image/png;base64,…` (Base64, kein uuencode) oder prozentkodiert (z. B. eingebettetes SVG). None bei Fehlern."""
+    header, comma, payload = uri.strip().partition(",")
+    if not comma or not header.lower().startswith("data:"):
+        return None
+    parts = header[5:].split(";")
+    try:
+        if any(p.strip().lower() == "base64" for p in parts[1:]):
+            cleaned = re.sub(r"\s+", "", unquote(payload))
+            data = base64.b64decode(cleaned + "=" * (-len(cleaned) % 4))
+        else:
+            data = unquote_to_bytes(payload)
+    except ValueError:  # binascii.Error ist ein ValueError
+        return None
+    if not data:
+        return None
+    declared = parts[0].strip().lower()
+    return data, sniff_mime(data) or (declared if declared.startswith("image/") else "image/png")
+
+
+def download_image(url: str) -> tuple[bytes, str] | None:
+    """Lädt ein Bild aus dem Netz (nur http/https, mit Zeit- und Größenbegrenzung). None, wenn es nicht klappt oder kein Bild ist."""
+    if url.startswith("//"):
+        url = "https:" + url
+    if urlparse(url).scheme not in ("http", "https"):
+        return None
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "AI-Translator"})
+        with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT) as response:
+            declared = response.headers.get_content_type()
+            data = response.read(MAX_IMAGE_BYTES + 1)
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        log.warning("Bild nicht ladbar (%s): %s", url[:120], error)
+        return None
+    if not data or len(data) > MAX_IMAGE_BYTES:
+        return None
+    mime = sniff_mime(data) or (declared if declared.startswith("image/") else None)
+    return (data, mime) if mime else None
+
+
 @dataclass
 class ImageCollector:
-    """Sammelt die Bilder beim Einlesen. Gleiche Bilder (Zierlinien, Logos) bekommen dieselbe Nummer."""
+    """Sammelt die Bilder beim Einlesen. Gleiche Bilder (Zierlinien, Logos) bekommen dieselbe Nummer.
+    `add_source` holt auch eingebettete (`data:`) und verlinkte Bilder; `failed` merkt sich, was nicht ging."""
     images: dict[int, ImageAsset] = field(default_factory=dict)
+    fetch: Callable[[str], tuple[bytes, str] | None] = download_image
+    download: bool = True
+    failed: list[str] = field(default_factory=list)
     _by_hash: dict[str, int] = field(default_factory=dict)
+    _by_url: dict[str, int | None] = field(default_factory=dict)
+    _downloads: int = 0
+
+    def add_source(self, source: str) -> int | None:
+        """Nummer des Bildes zu einem `data:`- oder Netz-Verweis; None, wenn es nicht zu holen war (steht dann in `failed`)."""
+        source = source.strip()
+        if source.startswith("data:"):
+            loaded = decode_data_uri(source)
+        elif source.startswith("//") or source.startswith(("http://", "https://")):
+            if source in self._by_url:  # dasselbe Bild an mehreren Stellen nur einmal laden
+                return self._by_url[source]
+            loaded = self.fetch(source) if self.download and self._downloads < MAX_DOWNLOADS else None
+            self._downloads += 1
+            self._by_url[source] = self.add(*loaded) if loaded else None
+            if not loaded:
+                self.failed.append(source[:200])
+            return self._by_url[source]
+        else:
+            return None  # file:, ftp: usw. lädt das Programm nicht
+        if not loaded:
+            self.failed.append(source[:60] + "…")
+            return None
+        return self.add(*loaded)
 
     def add(self, data: bytes, mime: str) -> int:
         digest = hashlib.sha1(data).hexdigest()

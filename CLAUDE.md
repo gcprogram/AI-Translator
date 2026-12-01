@@ -54,6 +54,10 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 - **Glossar** (Datei `Begriff: Übersetzung`, Dialog „Glossar…“, `config.glossary_path`) gilt für alle Modelle. Nur Begriffe, die im
   Abschnitt vorkommen, kommen als Satz in den Gemma-Prompt bzw. System-Prompt; fehlt die Übersetzung im Ergebnis, gibt es
   einen Hinweis (und einen Wiederholversuch). TranslateGemma schlägt keine Begriffe vor (kein Chat-Modell), dort pflegt man sie selbst.
+- **Bildquellen**: Neben Bildern aus dem Archiv (EPUB/DOCX/PDF) liest der Leser eingebettete `data:`-Bilder (Base64, auch prozentkodiertes SVG) und lädt verlinkte
+  `http(s)://`-Bilder aus EPUB (`img`/SVG-`image`) und DOCX (Beziehung mit `TargetMode External`) herunter (`images.ImageCollector.add_source`, Kotlin `addSource`/`downloadImage`):
+  nur http/https, 20 s und 25 MB je Bild, höchstens 300 Downloads je Dokument, jede Adresse einmal; Nicht-Bilder (Inhalt wird geprüft) und Fehler werden übersprungen und stehen in
+  `ImageCollector.failed` (Hinweis am Ende des Laufs). Abschaltbar im Code (`download=False`), noch nicht in den Einstellungen. TXT/MD haben weiterhin keine Bilder.
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
@@ -90,13 +94,13 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 123 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 131 Tests, brauchen keinen LM-Studio-Server
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 143 JVM-Tests
+./gradlew testDebugUnitTest            # 151 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 146 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 

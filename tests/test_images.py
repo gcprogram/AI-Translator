@@ -11,8 +11,8 @@ from translator.config import Config
 from translator.documents import read_document
 from translator.eta import eta_text, format_duration, remaining_seconds
 from translator.exporters import parse_blocks, save_document
-from translator.images import (ImageAsset, ImageCollector, extract_images, image_id_of_line, image_ids, reinsert_images,
-                               remove_image_tokens, sniff_mime, sniff_size)
+from translator.images import (ImageAsset, ImageCollector, decode_data_uri, download_image, extract_images, image_id_of_line,
+                               image_ids, reinsert_images, remove_image_tokens, sniff_mime, sniff_size)
 from translator.llm_client import Completion, LLMError
 from translator.pipeline import CONNECTION_RETRY_DELAYS, Cancelled, TranslationPipeline, build_context
 
@@ -203,6 +203,135 @@ class ImageDocumentTest(unittest.TestCase):
         text = read_document(self.dir / "p.pdf", collector)
         self.assertEqual(text, "Oben steht Text im Fliesstext.\n\n[[Bild 1]]\n\nUnten steht weiterer Text.")
         self.assertEqual(len(collector.images), 1)
+
+
+class ImageSourceTest(unittest.TestCase):
+    """Eingebettete (data:) und verlinkte Bilder; das Netz wird mit einem Fake-Lader und einem lokalen Server ersetzt."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.data = png()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def data_uri(self, data=None) -> str:
+        import base64
+        return "data:image/png;base64," + base64.b64encode(data or self.data).decode()
+
+    def test_data_uri_is_base64_with_optional_whitespace(self):
+        uri = self.data_uri()
+        self.assertEqual(decode_data_uri(uri), (self.data, "image/png"))
+        self.assertEqual(decode_data_uri(uri.replace("base64,", "base64,\n  ") + "\n")[0], self.data)
+        self.assertEqual(decode_data_uri("data:;base64," + uri.split(",")[1])[1], "image/png")  # Angabe fehlt: am Inhalt erkannt
+
+    def test_data_uri_percent_encoded_svg(self):
+        data, mime = decode_data_uri("data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3C/svg%3E")
+        self.assertEqual(mime, "image/svg+xml")
+        self.assertTrue(data.startswith(b"<svg"))
+
+    def test_broken_data_uri_is_none(self):
+        for bad in ("data:image/png;base64,", "data:image/png;base64,@@@@", "data:nur-text", "kein-data"):
+            self.assertIsNone(decode_data_uri(bad), bad)
+
+    def test_collector_loads_each_url_once_and_notes_failures(self):
+        calls = []
+
+        def fetch(url):
+            calls.append(url)
+            return (self.data, "image/png") if "gut" in url else None
+
+        collector = ImageCollector(fetch=fetch)
+        a = collector.add_source("https://example.test/gut.png")
+        self.assertEqual(collector.add_source("https://example.test/gut.png"), a)
+        self.assertEqual(collector.add_source("//example.test/gut2.png"), a)  # gleiches Bild, andere Adresse: gleiche Nummer
+        self.assertIsNone(collector.add_source("https://example.test/weg.png"))
+        self.assertIsNone(collector.add_source("https://example.test/weg.png"))
+        self.assertEqual(len(calls), 3)  # gut.png, gut2.png, weg.png: nie doppelt
+        self.assertEqual(collector.failed, ["https://example.test/weg.png"])
+        self.assertIsNone(collector.add_source("file:///etc/passwd"))  # nur data:, http und https
+        self.assertEqual(len(collector.failed), 1)
+
+    def test_download_can_be_switched_off(self):
+        collector = ImageCollector(fetch=lambda url: self.fail("darf nicht laden"), download=False)
+        self.assertIsNone(collector.add_source("https://example.test/a.png"))
+        self.assertEqual(collector.add_source(self.data_uri()), 1)  # eingebettete Bilder gehen trotzdem
+
+    def test_download_image_from_a_local_server(self):
+        import http.server
+
+        data = self.data
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/ok.png":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")  # falsche Angabe: am Inhalt erkannt
+                    self.end_headers()
+                    self.wfile.write(data)
+                elif self.path == "/seite.html":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<html>kein Bild</html>")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}"
+            self.assertEqual(download_image(base + "/ok.png"), (data, "image/png"))
+            self.assertIsNone(download_image(base + "/seite.html"))  # kein Bild
+            self.assertIsNone(download_image(base + "/fehlt.png"))   # 404
+            self.assertIsNone(download_image("ftp://example.test/a.png"))
+        finally:
+            server.shutdown()
+            server.server_close()
+        self.assertIsNone(download_image("http://127.0.0.1:1/x.png"))  # nichts hört zu
+
+    def test_epub_with_embedded_and_linked_images(self):
+        from ebooklib import epub
+        book = epub.EpubBook()
+        book.set_identifier("x"), book.set_title("T"), book.set_language("de")
+        chapter = epub.EpubHtml(title="K", file_name="text/k.xhtml", lang="de")
+        chapter.content = ('<h1>Kapitel</h1><p>Eins.</p><p><img src="%s"/></p><p>Zwei.</p>'
+                           '<p><img src="https://example.test/b.png"/></p><p>Drei.</p>'
+                           '<p><img src="https://example.test/fehlt.png"/></p><p>Vier.</p>') % self.data_uri()
+        book.add_item(chapter)
+        book.toc, book.spine = [chapter], [chapter]
+        book.add_item(epub.EpubNcx()), book.add_item(epub.EpubNav())
+        epub.write_epub(str(self.dir / "b.epub"), book)
+        other = png(60, 60, "green")
+        collector = ImageCollector(fetch=lambda url: (other, "image/png") if url.endswith("b.png") else None)
+        text = read_document(self.dir / "b.epub", collector)
+        self.assertEqual(text, "# Kapitel\n\nEins.\n\n[[Bild 1]]\n\nZwei.\n\n[[Bild 2]]\n\nDrei.\n\nVier.")
+        self.assertEqual(collector.images[1].data, self.data)
+        self.assertEqual(collector.images[2].data, other)
+        self.assertEqual(collector.failed, ["https://example.test/fehlt.png"])
+
+    def test_docx_with_a_linked_picture(self):
+        from docx import Document
+        from docx.opc.constants import RELATIONSHIP_TYPE as RT
+        (self.dir / "a.png").write_bytes(self.data)
+        doc = Document()
+        doc.add_paragraph("Davor.")
+        doc.add_picture(str(self.dir / "a.png"))
+        doc.add_paragraph("Danach.")
+        rel_id = doc.part.rels.get_or_add_ext_rel(RT.IMAGE, "https://example.test/c.png")
+        blip = doc.element.xpath("//*[local-name()='blip']")[0]
+        r = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+        del blip.attrib[r + "embed"]
+        blip.set(r + "link", rel_id)
+        doc.save(self.dir / "l.docx")
+        collector = ImageCollector(fetch=lambda url: (self.data, "image/png") if url.endswith("c.png") else None)
+        self.assertEqual(read_document(self.dir / "l.docx", collector), "Davor.\n\n[[Bild 1]]\n\nDanach.")
+        self.assertEqual(collector.images[1].data, self.data)
 
 
 class ImageExportTest(unittest.TestCase):

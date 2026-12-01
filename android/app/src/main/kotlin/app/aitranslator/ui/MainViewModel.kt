@@ -262,7 +262,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         TranslationService.start(getApplication()) // Vordergrunddienst: läuft auch bei gesperrtem Bildschirm weiter
         try {
             block()
-            _state.update { it.copy(status = "Übersetzung abgeschlossen.") }
+            _state.update { it.copy(status = "Übersetzung abgeschlossen.$imageNote") }
+            imageNote = ""
         } catch (e: CancellationException) {
             markLiveIncomplete("unvollständig (abgebrochen)")
             _state.update { it.copy(status = "Abgebrochen.") }
@@ -331,8 +332,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun runDocument(uri: Uri, config: Config) = guarded("Extrahiere Text…") {
+    /** Hinweis für das Ende des Laufs: verlinkte oder eingebettete Bilder, die nicht zu holen waren. */
+    private var imageNote = ""
+
+    private suspend fun runDocument(uri: Uri, config: Config) = guarded("Extrahiere Text (verlinkte Bilder werden geladen)…") {
         val (name, text, collected) = withContext(Dispatchers.IO) { readDocument(uri) }
+        imageNote = if (collected.failed.isEmpty()) "" else " ${collected.failed.size} Bild(er) aus dem Original waren nicht ladbar und fehlen."
         if (text.isEmpty()) throw IllegalStateException("Die Datei konnte nicht gelesen werden oder ist leer.")
         val chunks = splitIntoChunks(text, config.maxChunkChars)
         // Erst jetzt ist sicher, dass es etwas Neues gibt: die bisherige Übersetzung wird ersetzt

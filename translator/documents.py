@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from .chunking import heading_level
-from .images import ImageCollector, image_id_of_line, image_token, mime_for_extension, sniff_mime
+from .images import ImageCollector, image_id_of_line, image_token, is_remote_source, mime_for_extension, sniff_mime
 
 log = logging.getLogger(__name__)
 
@@ -190,11 +190,19 @@ def _read_docx(path: Path, images: ImageCollector | None = None) -> str:
                 text = f"{'#' * min(int(digits.group()) if digits else 1, 6)} {text}"
             blocks.append(text)
         if images is not None:  # Bilder des Absatzes (DrawingML und älteres VML) hinter dem Text
-            xpath = ".//*[local-name()='blip']/@*[local-name()='embed'] | .//*[local-name()='imagedata']/@*[local-name()='id']"
+            # eingebettet (embed, VML id) oder nur verlinkt (link)
+            xpath = (".//*[local-name()='blip']/@*[local-name()='embed' or local-name()='link']"
+                     " | .//*[local-name()='imagedata']/@*[local-name()='id']")
             for rel_id in item._p.xpath(xpath):
                 part = document.part.related_parts.get(rel_id)
                 if part is not None and part.blob:
                     blocks.append(image_token(images.add(part.blob, sniff_mime(part.blob) or part.content_type)))
+                    continue
+                rel = document.part.rels.get(rel_id)
+                if rel is not None and rel.is_external:
+                    image_id = images.add_source(rel.target_ref)
+                    if image_id is not None:
+                        blocks.append(image_token(image_id))
     return "\n\n".join(blocks)
 
 
@@ -232,7 +240,11 @@ def _read_epub(path: Path, images: ImageCollector | None = None) -> str:
         for tag in found:
             if tag.name in ("img", "image"):
                 source = tag.get("src") or tag.get("xlink:href") or tag.get("href")
-                if images is not None and source and not source.startswith("data:") and "://" not in source:
+                if images is not None and source and is_remote_source(source):
+                    image_id = images.add_source(source)  # data:-Bild (Base64) oder Link ins Netz
+                    if image_id is not None:
+                        blocks.append(image_token(image_id))
+                elif images is not None and source:
                     image_item = _epub_image(by_name, item.get_name(), source)
                     if image_item is not None and image_item.get_content():
                         data = image_item.get_content()

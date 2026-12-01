@@ -417,7 +417,7 @@ class TranslatorApp:
 
     def _load_and_translate(self, path: str, config: Config) -> None:
         config = self._prepare(config)
-        self._emit("status", "Extrahiere Text…")
+        self._emit("status", "Extrahiere Text (verlinkte Bilder werden geladen)…")
         text = read_document(path, self.images)
         if not text:
             raise ValueError("Die Datei konnte nicht gelesen werden oder ist leer.")
@@ -564,7 +564,10 @@ class TranslatorApp:
 
     def _on_done(self, text: str) -> None:
         self._close_live("unvollständig (abgebrochen)")
-        self.status.set(f"{text} {len(self.pending)} Abschnitte offen („Fortsetzen“)." if self.pending else text)
+        message = f"{text} {len(self.pending)} Abschnitte offen („Fortsetzen“)." if self.pending else text
+        if self.images.failed:  # verlinkte oder eingebettete Bilder, die nicht zu holen waren
+            message += f" {len(self.images.failed)} Bild(er) aus dem Original waren nicht ladbar und fehlen."
+        self.status.set(message)
         self._set_running(False)
         self.output.edit_reset()  # Strg+Z soll Handarbeit zurücknehmen, nicht ganze Abschnitte
 

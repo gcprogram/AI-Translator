@@ -1,6 +1,9 @@
 package app.aitranslator.core
 
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 
 /**
  * Bilder des Originals. Im Text steht jedes Bild als eigener Absatz `[[Bild 12]]`. Das Sprachmodell sieht diese
@@ -62,10 +65,104 @@ fun reinsertImages(translation: String, split: SplitImages): String {
     return result.joinToString("\n\n")
 }
 
-/** Sammelt die Bilder beim Einlesen. Gleiche Bilder (Zierlinien, Logos) bekommen dieselbe Nummer. */
-class ImageCollector {
+/** Obergrenzen beim Laden verlinkter Bilder: größere Antworten sind kein Buchbild; ein Buch mit Tausenden Links soll nicht ewig laden. */
+const val MAX_IMAGE_BYTES = 25 * 1024 * 1024
+const val MAX_DOWNLOADS = 300
+
+/** Ein Bildverweis, der nicht im Dokument liegt: eingebettet (`data:`) oder im Netz (`http(s)://`, `//host/…`). */
+fun isRemoteSource(source: String): Boolean = source.startsWith("data:") || source.startsWith("//") || "://" in source
+
+/** Prozentkodierung (%41) zu Bytes; Zeichen ohne Kodierung bleiben als UTF-8. */
+private fun percentDecode(text: String): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val plain = StringBuilder()
+    fun flush() {
+        if (plain.isNotEmpty()) out.write(plain.toString().toByteArray(Charsets.UTF_8))
+        plain.setLength(0)
+    }
+    var i = 0
+    while (i < text.length) {
+        val hex = if (text[i] == '%' && i + 2 < text.length) text.substring(i + 1, i + 3).toIntOrNull(16) else null
+        if (hex != null) {
+            flush()
+            out.write(hex)
+            i += 3
+        } else {
+            plain.append(text[i])
+            i++
+        }
+    }
+    flush()
+    return out.toByteArray()
+}
+
+/** `data:image/png;base64,…` (Base64, kein uuencode) oder prozentkodiert (z. B. eingebettetes SVG). Null bei Fehlern. */
+fun decodeDataUri(uri: String): ImageAsset? {
+    val text = uri.trim()
+    val comma = text.indexOf(',')
+    if (comma < 0 || !text.startsWith("data:", ignoreCase = true)) return null
+    val parts = text.substring(5, comma).split(';')
+    val payload = text.substring(comma + 1)
+    val bytes = try {
+        if (parts.drop(1).any { it.trim().equals("base64", ignoreCase = true) }) {
+            val cleaned = String(percentDecode(payload), Charsets.ISO_8859_1).replace(Regex("\\s+"), "")
+            java.util.Base64.getMimeDecoder().decode(cleaned)
+        } else percentDecode(payload)
+    } catch (e: IllegalArgumentException) {
+        return null
+    }
+    if (bytes.isEmpty()) return null
+    val declared = parts[0].trim().lowercase()
+    return ImageAsset(bytes, sniffMime(bytes) ?: declared.takeIf { it.startsWith("image/") } ?: "image/png")
+}
+
+private val downloadClient: OkHttpClient by lazy {
+    OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(40, TimeUnit.SECONDS).build()
+}
+
+/** Lädt ein Bild aus dem Netz (nur http/https, mit Zeit- und Größenbegrenzung). Null, wenn es nicht klappt oder kein Bild ist. */
+fun downloadImage(url: String): ImageAsset? {
+    val full = if (url.startsWith("//")) "https:$url" else url
+    if (!full.startsWith("http://", ignoreCase = true) && !full.startsWith("https://", ignoreCase = true)) return null
+    return try {
+        downloadClient.newCall(Request.Builder().url(full).header("User-Agent", "AI-Translator").build()).execute().use { response ->
+            val body = response.body
+            if (!response.isSuccessful || body == null || body.contentLength() > MAX_IMAGE_BYTES) return null
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    if (out.size() > MAX_IMAGE_BYTES) return null
+                }
+            }
+            val bytes = out.toByteArray()
+            if (bytes.isEmpty()) return null
+            val declared = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            val mime = sniffMime(bytes) ?: declared.takeIf { it.startsWith("image/") } ?: return null
+            ImageAsset(bytes, mime)
+        }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+/**
+ * Sammelt die Bilder beim Einlesen. Gleiche Bilder (Zierlinien, Logos) bekommen dieselbe Nummer.
+ * [addSource] holt auch eingebettete (`data:`) und verlinkte Bilder; [failed] merkt sich, was nicht ging.
+ * [fetch] lädt eine Adresse (in Tests ersetzbar); mit `download = false` wird nichts aus dem Netz geholt.
+ */
+class ImageCollector(
+    private val fetch: (String) -> ImageAsset? = ::downloadImage,
+    private val download: Boolean = true,
+) {
     val images = linkedMapOf<Int, ImageAsset>()
+    val failed = mutableListOf<String>()
     private val byHash = mutableMapOf<String, Int>()
+    private val byUrl = mutableMapOf<String, Int?>()
+    private var downloads = 0
 
     fun add(bytes: ByteArray, mime: String): Int {
         val hash = MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -74,6 +171,24 @@ class ImageCollector {
             images[id] = ImageAsset(bytes, mime)
             id
         }
+    }
+
+    /** Nummer des Bildes zu einem `data:`- oder Netz-Verweis; null, wenn es nicht zu holen war (steht dann in [failed]). */
+    fun addSource(source: String): Int? {
+        val text = source.trim()
+        if (text.startsWith("data:")) {
+            val loaded = decodeDataUri(text)
+            if (loaded == null) failed += text.take(60) + "…"
+            return loaded?.let { add(it.bytes, it.mime) }
+        }
+        if (!(text.startsWith("//") || text.startsWith("http://") || text.startsWith("https://"))) return null // file:, ftp: usw. lädt das Programm nicht
+        if (text in byUrl) return byUrl[text] // dasselbe Bild an mehreren Stellen nur einmal laden
+        val loaded = if (download && downloads < MAX_DOWNLOADS) fetch(text) else null
+        downloads++
+        val id = loaded?.let { add(it.bytes, it.mime) }
+        byUrl[text] = id
+        if (id == null) failed += text.take(200)
+        return id
     }
 }
 
