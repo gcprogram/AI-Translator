@@ -107,7 +107,8 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Tests: `OcrLayoutTest` (JVM, spiegelt die Python-Tests), `OcrDeviceTest` (Gerät; braucht `adb push tessdata/deu.traineddata /data/local/tmp/`,
   optional `/data/local/tmp/scan.pdf` für einen echten Scan, Ergebnis im Logcat). Im Emulator geprüft: Download der Sprachen, Erkennung von scantest2 über den
   Dateiwähler, Bilder entfernen, DOCX-Export, scantest1 (8 Seiten 148 s, gleiche Qualität wie am PC). **Nicht geprüft:** die Rückfrage im Übersetzungslauf am
-  Gerät (ohne Modell), Bildordner-Auswahl, echtes Handy (Tempo, Speicher bei 300 dpi: ~35 MB je Seite). **AI-Chat-MCP: noch nicht nachgezogen.**
+  Gerät (ohne Modell), Bildordner-Auswahl, echtes Handy (Tempo, Speicher bei 300 dpi: ~35 MB je Seite). **AI-Chat-MCP:** nachgezogen (Karte Translate,
+  Abschnitt „Texterkennung“, Kern-Tests gespiegelt; dort nur kompiliert und APK gebaut, nicht auf dem Gerät geprüft, siehe `docs/TRANSLATE.md`).
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
