@@ -1,0 +1,439 @@
+package app.aitranslator.core
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Aus erkannten Textzeilen (mit Lage auf der Seite) Fließtext machen. Gegenstück zu translator/ocr_layout.py, die Tests spiegeln sich.
+ *
+ * Je Seite: Störzeilen weg (Striche am Bundsteg, einzelne Zeichen), Seitenzahlen und wiederkehrende Kopfzeilen weg, Fußnoten
+ * abtrennen, Lesereihenfolge (OCR-Seiten: die von Tesseract, sonst eigene Spaltenerkennung), Stücke einer Zeile verbinden.
+ * Über alle Seiten: Absätze (Einzug, Abstand, kurze Zeile mit Satzende), Trennungen, Fortsetzung über Seiten- und Spaltengrenzen,
+ * große Zeilen als Überschrift (`#`). Abbildungen sind Zeilen mit [OcrLine.image] und werden zu `[[Bild n]]`.
+ */
+class OcrLine(
+    var x0: Double, var y0: Double, var x1: Double, var y1: Double,
+    var text: String = "",
+    val image: Int? = null,
+) {
+    var group = 0
+    var left = 0.0
+    var right = 0.0
+    val h: Double get() = max(y1 - y0, 0.1)
+    val cy: Double get() = (y0 + y1) / 2
+}
+
+class OcrPage(
+    var lines: MutableList<OcrLine>,
+    val width: Double,
+    val height: Double,
+    /** Zeilen stehen schon in Lesereihenfolge (Tesseract erkennt Spalten selbst). */
+    val ordered: Boolean = false,
+) {
+    var footnotes: List<OcrLine> = emptyList()
+}
+
+object OcrLayout {
+    /** Satzende (auch deutsche Anführungen »…« und „…“, Klammer, CJK). */
+    private const val TERMINAL = ".!?…:;»«\"”“’)]。！？」』"
+    private val WORD = Regex("\\p{L}+")
+    private val PAGE_NUMBER = Regex("^[-–—. ]*(?:[0-9]{1,4}|[ivxlcIVXLC]{1,7})[-–—. ]*$")
+    private val DIGITS = Regex("[0-9]+")
+    private val SPACES = Regex("$WS+")
+    private const val JUNK = "|{}[]<>_~^\\/©®¥§"
+
+    const val INDENT = 0.8
+    const val GAP = 1.6
+    const val SHORT_LINE = 0.12
+    const val HEADING = 1.5
+    const val HEADING_TOP = 2.0
+    const val FOOTNOTE = 0.85
+    const val TABLE_GAP = 2.5
+    const val EDGE = 0.12
+
+    fun cleanText(text: String): String = text.replace('­', '-').replace(SPACES, " ").trim()
+
+    fun letters(text: String): Int = WORD.findAll(text).sumOf { it.value.length }
+
+    fun median(values: List<Double>, default: Double = 0.0): Double {
+        if (values.isEmpty()) return default
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2
+    }
+
+    fun bodyHeight(lines: List<OcrLine>): Double {
+        val text = lines.filter { it.image == null }
+        val long = text.filter { it.text.length >= 10 }.map { it.h }
+        return median(long.ifEmpty { text.map { it.h } }, 10.0)
+    }
+
+    /** Sieht die Zeile nach echtem Text aus (nicht nach Zeichen, die die OCR in einem Bild „gesehen“ hat)? */
+    fun isGoodLine(text: String): Boolean {
+        val words = WORD.findAll(text).map { it.value }.toList()
+        val total = words.sumOf { it.length }
+        if (total < 5) return false
+        val real = words.filter { it.length >= 2 }.sumOf { it.length }
+        if (words.none { it.length >= 3 }) return false // „x ur. vo“, „al g DA“
+        return real >= 0.6 * total && total >= 0.5 * text.replace(" ", "").length
+    }
+
+    // --- Störzeilen, Seitenzahlen, Kopfzeilen, Fußnoten -----------------------------------------
+
+    private fun textHull(lines: List<OcrLine>): Pair<Double, Double>? {
+        val long = lines.filter { it.image == null && it.text.length >= 20 }
+        if (long.isEmpty()) return null
+        return long.minOf { it.x0 } to long.maxOf { it.x1 }
+    }
+
+    fun removeNoise(lines: List<OcrLine>): MutableList<OcrLine> {
+        lines.forEach { it.text = cleanText(it.text) }
+        val hull = textHull(lines)
+        val h = bodyHeight(lines)
+        val kept = mutableListOf<OcrLine>()
+        for (ln in lines) {
+            if (ln.image != null) { kept += ln; continue }
+            val text = ln.text
+            val n = letters(text)
+            val digitsOnly = text.isNotEmpty() && PAGE_NUMBER.matches(text)
+            val visible = text.replace(" ", "").length
+            when {
+                text.isEmpty() || (n == 0 && !digitsOnly) -> continue
+                !digitsOnly && text.length <= 3 && n < 2 -> continue
+                n <= 3 && text.any { it in JUNK } -> continue // „| az“: Striche und Klammern von Rändern und Schatten
+                !digitsOnly && text.length < 12 && n < 0.5 * visible -> continue
+                hull != null && text.length < 15 && (ln.x1 < hull.first - 1.5 * h || ln.x0 > hull.second + 1.5 * h) -> continue
+            }
+            kept += ln
+        }
+        return kept
+    }
+
+    fun removePageNumbers(page: OcrPage) {
+        val h = bodyHeight(page.lines)
+        val top = page.height * EDGE
+        val bottom = page.height * (1 - EDGE)
+        val text = page.lines.filter { it.image == null }.sortedBy { it.y0 }
+        val edge = (text.take(2) + text.takeLast(2)).toSet()
+        page.lines = page.lines.filterNot { ln ->
+            ln.image == null && ln in edge && PAGE_NUMBER.matches(ln.text) && (ln.y1 <= top || ln.y0 >= bottom) && ln.h < HEADING * h
+        }.toMutableList()
+    }
+
+    private fun headerKey(text: String): String = text.replace(DIGITS, "").trim(' ', '-', '–', '—', '.', '|').lowercase()
+
+    fun removeRunningHeaders(pages: List<OcrPage>) {
+        if (pages.size < 3) return
+        val candidates = mutableListOf<Triple<OcrPage, OcrLine, String>>()
+        for (page in pages) {
+            val text = page.lines.filter { it.image == null }.sortedBy { it.y0 }
+            for (ln in (text.take(1) + text.takeLast(1)).distinct()) {
+                val inEdge = ln.y1 <= page.height * EDGE || ln.y0 >= page.height * (1 - EDGE)
+                val key = headerKey(ln.text)
+                if (inEdge && ln.text.length in 1..70 && key.length >= 3) candidates += Triple(page, ln, key)
+            }
+        }
+        val counts = candidates.groupingBy { it.third }.eachCount()
+        val limit = max(3, (pages.size * 0.3).toInt())
+        for ((page, ln, key) in candidates) if ((counts[key] ?: 0) >= limit) page.lines.remove(ln)
+    }
+
+    fun splitFootnotes(page: OcrPage) {
+        val text = page.lines.filter { it.image == null }.sortedBy { it.y0 }
+        if (text.size < 3) return
+        val h = bodyHeight(text)
+        val pitch = pitch(text, h)
+        val limit = page.height * 0.65
+        for (i in text.size - 1 downTo 1) {
+            val upper = text[i - 1]
+            val lower = text[i]
+            if (lower.y0 < limit) break
+            if (lower.y0 - upper.y1 > max(pitch - h, 0.0) + 0.8 * h) {
+                val notes = text.subList(i, text.size).toList()
+                if (median(notes.map { it.h }) < FOOTNOTE * h && notes.size < text.size / 2.0) {
+                    page.footnotes = notes
+                    page.lines = page.lines.filterNot { it in notes }.toMutableList()
+                }
+                return
+            }
+        }
+    }
+
+    private fun pitch(lines: List<OcrLine>, h: Double): Double {
+        val steps = lines.zipWithNext { a, b -> b.y0 - a.y0 }.filter { it > 0.5 * h && it < 2.5 * h }
+        return median(steps, 1.3 * h)
+    }
+
+    // --- Spalten und Lesereihenfolge --------------------------------------------------------------
+
+    private fun sameRow(a: OcrLine, b: OcrLine): Boolean = min(a.y1, b.y1) - max(a.y0, b.y0) > 0.5 * min(a.h, b.h)
+
+    private fun findGutter(lines: List<OcrLine>): Double? {
+        val text = lines.filter { it.image == null }
+        if (text.size < 6) return null
+        val left = text.minOf { it.x0 }
+        val right = text.maxOf { it.x1 }
+        val width = right - left
+        if (width <= 0) return null
+        val h = bodyHeight(text)
+        val steps = 100
+        val xs = (0..steps).map { k -> left + width * (0.25 + 0.5 * k / steps) }
+        val counts = xs.map { x -> text.count { it.x0 < x - 1 && it.x1 > x + 1 } }
+        val fewest = counts.min()
+        if (fewest > max(1, (0.15 * text.size).toInt())) return null
+        var bestStart = 0
+        var bestLen = 0
+        var run = 0
+        counts.forEachIndexed { k, count ->
+            run = if (count == fewest) run + 1 else 0
+            if (run > bestLen) { bestStart = k - run + 1; bestLen = run }
+        }
+        val gutter = xs[bestStart + (bestLen - 1) / 2]
+        val lefts = text.filter { it.x1 <= gutter + 1 }
+        val rights = text.filter { it.x0 >= gutter - 1 }
+        if (lefts.size < 3 || rights.size < 3) return null
+        val sideBySide = lefts.count { a -> rights.any { b -> abs(a.cy - b.cy) < h } }
+        if (sideBySide < 2) return null
+        val gap = rights.minOf { it.x0 } - lefts.maxOf { it.x1 }
+        return if (gap > -0.5 * h) gutter else null
+    }
+
+    /** Lesereihenfolge für Seiten mit echtem Text: Spalten links nach rechts, Zeilen über die ganze Breite trennen Bänder. */
+    fun orderLines(lines: List<OcrLine>, counter: IntArray = intArrayOf(0), depth: Int = 0): MutableList<OcrLine> {
+        val sorted = lines.sortedWith(compareBy({ it.y0 }, { it.x0 }))
+        val gutter = if (depth < 2) findGutter(sorted) else null
+        if (gutter == null) {
+            counter[0]++
+            val long = sorted.filter { it.image == null && it.text.length >= 10 }
+                .ifEmpty { sorted.filter { it.image == null } }.ifEmpty { sorted }
+            val left = long.minOfOrNull { it.x0 } ?: 0.0
+            val right = long.maxOfOrNull { it.x1 } ?: 0.0
+            for (ln in sorted) { ln.group = counter[0]; ln.left = left; ln.right = right }
+            return mergeRows(sorted)
+        }
+        val ordered = mutableListOf<OcrLine>()
+        val bandLeft = mutableListOf<OcrLine>()
+        val bandRight = mutableListOf<OcrLine>()
+        fun flush() {
+            if (bandLeft.isNotEmpty()) ordered += orderLines(bandLeft, counter, depth + 1)
+            if (bandRight.isNotEmpty()) ordered += orderLines(bandRight, counter, depth + 1)
+            bandLeft.clear()
+            bandRight.clear()
+        }
+        for (ln in sorted) {
+            when {
+                ln.x0 < gutter - 1 && ln.x1 > gutter + 1 -> {
+                    flush()
+                    counter[0]++
+                    ln.group = counter[0]; ln.left = ln.x0; ln.right = ln.x1
+                    ordered += ln
+                }
+                (ln.x0 + ln.x1) / 2 < gutter -> bandLeft += ln
+                else -> bandRight += ln
+            }
+        }
+        flush()
+        return ordered
+    }
+
+    private fun mergeRows(lines: List<OcrLine>): MutableList<OcrLine> {
+        val rows = mutableListOf<MutableList<OcrLine>>()
+        for (ln in lines) {
+            val last = rows.lastOrNull()
+            if (ln.image == null && last != null && last[0].image == null && sameRow(last[0], ln)) last += ln else rows += mutableListOf(ln)
+        }
+        val merged = mutableListOf<OcrLine>()
+        for (row in rows) {
+            if (row.size == 1) { merged += row[0]; continue }
+            row.sortBy { it.x0 }
+            val h = median(row.map { it.h })
+            val text = StringBuilder(row[0].text)
+            for ((a, b) in row.zipWithNext()) text.append(if (b.x0 - a.x1 > TABLE_GAP * h) " | " else " ").append(b.text)
+            val first = row[0]
+            merged += OcrLine(first.x0, row.minOf { it.y0 }, row.maxOf { it.x1 }, row.maxOf { it.y1 }, text.toString()).also {
+                it.group = first.group; it.left = first.left; it.right = first.right
+            }
+        }
+        return merged
+    }
+
+    /**
+     * OCR-Seiten: Reihenfolge der Erkennung behalten (eine Sortierung nach Höhe würde gewölbte Zeilen vermischen). Direkt
+     * aufeinanderfolgende Stücke einer Zeile werden verbunden, Fetzen daneben fallen weg, Abbildungen kommen an ihre Stelle.
+     */
+    fun followOrder(lines: List<OcrLine>): MutableList<OcrLine> {
+        val texts = lines.filter { it.image == null }
+        val figures = lines.filter { it.image != null }
+        val merged = mutableListOf<OcrLine>()
+        for (ln in texts) {
+            val prev = merged.lastOrNull()
+            if (prev != null && sameRow(prev, ln) && ln.x0 >= prev.x1 - 0.5 * min(prev.h, ln.h)) {
+                if (!isGoodLine(ln.text) && letters(ln.text) < 4) continue
+                if (!isGoodLine(prev.text) && letters(prev.text) < 4) { merged[merged.size - 1] = ln; continue }
+                val h = min(prev.h, ln.h)
+                val joint = if (ln.x0 - prev.x1 > TABLE_GAP * h) " | " else " "
+                merged[merged.size - 1] = OcrLine(prev.x0, min(prev.y0, ln.y0), ln.x1, max(prev.y1, ln.y1), prev.text + joint + ln.text)
+            } else {
+                merged += ln
+            }
+        }
+        val h = bodyHeight(merged)
+        val long = merged.filter { it.text.length >= 20 }
+        var group = 1
+        merged.forEachIndexed { i, ln ->
+            if (i > 0) {
+                val p = merged[i - 1]
+                if (ln.y0 < p.y0 - 2 * h || ln.x0 > p.x1 || ln.x1 < p.x0) group++ // Sprung nach oben oder zur Seite: nächste Spalte
+            }
+            ln.group = group
+            val column = long.filter { o -> min(o.x1, ln.x1) - max(o.x0, ln.x0) > 0.5 * min(o.x1 - o.x0, ln.x1 - ln.x0) }
+            val reference = column.ifEmpty { long }.ifEmpty { listOf(ln) }
+            ln.left = reference.minOf { it.x0 }
+            ln.right = reference.maxOf { it.x1 }
+        }
+        for (figure in figures.sortedBy { it.y0 }) {
+            val at = merged.indexOfFirst { ln ->
+                ln.image == null && ln.y0 >= figure.y1 - 0.5 * h && min(ln.x1, figure.x1) > max(ln.x0, figure.x0)
+            }.let { if (it < 0) merged.size else it }
+            merged.add(at, figure)
+        }
+        return merged
+    }
+
+    // --- Absätze ----------------------------------------------------------------------------------
+
+    private fun endsHyphen(text: String): Boolean = text.length >= 2 && text.last() in "-‐" && text[text.length - 2].isLetter()
+
+    private fun join(text: String, line: String): String = when {
+        text.isEmpty() -> line
+        endsHyphen(text) -> if (line.firstOrNull()?.isLowerCase() == true) text.dropLast(1) + line else text + line
+        else -> "$text $line"
+    }
+
+    private fun isFull(line: OcrLine): Boolean {
+        val width = max(line.right - line.left, 1.0)
+        return line.x1 >= line.right - SHORT_LINE * width
+    }
+
+    private fun centeredPair(prev: OcrLine, line: OcrLine, h: Double): Boolean =
+        abs((line.x0 + line.x1) - (prev.x0 + prev.x1)) / 2 < 0.5 * h && line.x1 < prev.x1 - INDENT * h
+
+    private fun endsTerminal(text: String) = text.isNotEmpty() && text.last() in TERMINAL
+
+    private fun newParagraph(prev: OcrLine, line: OcrLine, h: Double, pitch: Double): Boolean {
+        if (line.text.startsWith("|") || " | " in line.text || " | " in prev.text) return true
+        if (max(line.h, prev.h) >= HEADING * h && abs(line.h - prev.h) > 0.3 * h) return true
+        if (line.y0 - prev.y0 > GAP * pitch) return true
+        if (endsHyphen(prev.text)) return false
+        if (line.x0 > prev.x0 + INDENT * h && !centeredPair(prev, line, h)) return true
+        return !isFull(prev) && endsTerminal(prev.text)
+    }
+
+    private fun continues(prev: OcrLine, line: OcrLine, h: Double): Boolean {
+        if (line.x0 > line.left + INDENT * h) return false
+        if (endsHyphen(prev.text)) return true
+        if (endsTerminal(prev.text)) return false
+        return isFull(prev) || line.text.firstOrNull()?.isLowerCase() == true
+    }
+
+    private class Paragraph(val image: Int? = null, val reference: Double = 0.0) {
+        var text = ""
+        val heights = mutableListOf<Double>()
+        fun add(line: OcrLine) { text = join(text, line.text); heights += line.h }
+    }
+
+    private fun headingLevel(par: Paragraph, docH: Double): Int {
+        val text = par.text.trim()
+        if (par.image != null || text.isEmpty() || par.heights.size > 2 || text.length > 80 || text.split(' ').size > 10) return 0
+        if (!text.all { it.isDigit() }) {
+            val first = text[0]
+            if (text.last() in ".,;-" || !(first.isUpperCase() || first.isDigit()) ||
+                (!isGoodLine(text) && letters(text) >= 5) || letters(text) < 2) return 0
+        }
+        val h = max(docH, par.reference)
+        val size = median(par.heights)
+        return when {
+            size >= HEADING_TOP * h -> 1
+            size >= HEADING * h -> 2
+            else -> 0
+        }
+    }
+
+    /** Seiten zu Markdown-Fließtext; Abbildungen als `[[Bild n]]`. */
+    fun buildText(pages: List<OcrPage>): String {
+        for (page in pages) {
+            page.lines = removeNoise(page.lines)
+            removePageNumbers(page)
+        }
+        removeRunningHeaders(pages)
+        for (page in pages) {
+            splitFootnotes(page)
+            page.lines = if (page.ordered) followOrder(page.lines) else orderLines(page.lines)
+            if (page.footnotes.isNotEmpty()) page.footnotes = if (page.ordered) followOrder(page.footnotes) else orderLines(page.footnotes)
+        }
+        val h = median(pages.flatMap { p -> p.lines.filter { it.image == null && it.text.length >= 10 }.map { it.h } }, 10.0)
+
+        val out = mutableListOf<Paragraph>()
+        val deferred = mutableListOf<Paragraph>() // Fußnoten und Bilder: kommen hinter den laufenden Absatz
+        var current: Paragraph? = null
+        var prev: OcrLine? = null
+        fun close() {
+            current?.let { if (it.text.isNotEmpty()) out += it }
+            current = null
+            out += deferred
+            deferred.clear()
+        }
+        for (page in pages) {
+            val pageLines = page.lines.filter { it.image == null }
+            val pageH = if (pageLines.isNotEmpty()) bodyHeight(pageLines) else h
+            val pagePitch = pitch(pageLines, pageH)
+            var firstOnPage = true
+            for (ln in page.lines) {
+                if (ln.image != null) {
+                    if (current == null) out += Paragraph(image = ln.image) else deferred += Paragraph(image = ln.image)
+                    continue
+                }
+                val p = prev
+                val start = when {
+                    current == null || p == null -> true
+                    firstOnPage || ln.group != p.group -> !continues(p, ln, pageH)
+                    else -> newParagraph(p, ln, pageH, pagePitch)
+                }
+                if (start) {
+                    close()
+                    current = Paragraph(reference = pageH)
+                }
+                current!!.add(ln)
+                prev = ln
+                firstOnPage = false
+            }
+            deferred += footnoteParagraphs(page.footnotes)
+        }
+        close()
+        return out.joinToString("\n\n") { par ->
+            if (par.image != null) imageToken(par.image) else {
+                val level = headingLevel(par, h)
+                if (level > 0) "#".repeat(level) + " " + par.text else par.text
+            }
+        }
+    }
+
+    private fun footnoteParagraphs(lines: List<OcrLine>): List<Paragraph> {
+        if (lines.isEmpty()) return emptyList()
+        val h = bodyHeight(lines)
+        val pitch = pitch(lines, h)
+        val result = mutableListOf<Paragraph>()
+        var prev: OcrLine? = null
+        for (ln in lines) {
+            if (ln.image != null) continue
+            if (prev == null || newParagraph(prev, ln, h, pitch)) result += Paragraph()
+            result.last().add(ln)
+            prev = ln
+        }
+        return result
+    }
+
+    /** Alle Bild-Absätze `[[Bild n]]` entfernen (Knopf „Bilder entfernen“). */
+    fun stripImages(text: String): String = text.split("\n\n").filter { imageIdOfLine(it) == null }.joinToString("\n\n")
+}

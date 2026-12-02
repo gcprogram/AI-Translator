@@ -56,6 +56,12 @@ data class Config(
     /** Gewählte GGUF-Datei für das Backend auf dem Gerät (Adresse des Dateiwählers) und ihr Anzeigename. */
     val deviceModelUri: String = "",
     val deviceModelName: String = "",
+    /** Texterkennung: diese Sprachen kommen infrage (die passende wird an der ersten Seite erkannt). */
+    val ocrLanguages: List<String> = listOf("de", "en"),
+    /** PDF Seite für Seite prüfen (Seiten mit und ohne Text); sonst gilt: ganzes Dokument Text oder Bild. */
+    val ocrMixed: Boolean = false,
+    /** Abbildungen aus Scans ausschneiden (höchstens 100 dpi). */
+    val ocrKeepImages: Boolean = true,
 ) {
     val baseUrl: String get() = normalizeServerUrl(serverUrl)
     val isOnDevice: Boolean get() = backend == BACKEND_DEVICE
@@ -77,6 +83,7 @@ data class Config(
         translationPrompt = translationPrompt.ifBlank { DEFAULT_PROMPT },
         glossaryName = glossaryName.trim().ifEmpty { DEFAULT_GLOSSARY },
         backend = if (backend == BACKEND_DEVICE) BACKEND_DEVICE else BACKEND_LMSTUDIO,
+        ocrLanguages = ocrLanguages.map { Languages.normalizeCode(it) }.filter { it.isNotEmpty() }.distinct(),
     )
 
     companion object {

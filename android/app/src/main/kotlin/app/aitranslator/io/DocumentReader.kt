@@ -1,6 +1,7 @@
 package app.aitranslator.io
 
 import app.aitranslator.core.ImageCollector
+import app.aitranslator.core.OcrLayout
 import app.aitranslator.core.WS
 import app.aitranslator.core.imageToken
 import app.aitranslator.core.isRemoteSource
@@ -101,6 +102,14 @@ object DocumentReader {
 
     private fun readPdf(bytes: ByteArray, images: ImageCollector?): String =
         joinParagraphs(markPdfHeadings(groupPdfLines(PdfTextExtractor.extractLines(bytes, images))))
+
+    /** Nur die Seiten [pages] (ab 1 gezählt) eines PDF: für gemischte PDFs, deren übrige Seiten die Texterkennung liest. */
+    fun readPdfPages(bytes: ByteArray, pages: Set<Int>, images: ImageCollector?): String =
+        markHeadings(joinParagraphs(markPdfHeadings(groupPdfLines(PdfTextExtractor.extractLines(bytes, images).filter { it.page in pages }))).trim())
+
+    /** Buchstaben je Seite (ab 1 gezählt): Seiten mit (fast) keinem Text sind gescannt. */
+    fun pdfLettersPerPage(bytes: ByteArray): Map<Int, Int> =
+        PdfTextExtractor.extractLines(bytes).groupBy { it.page }.mapValues { (_, lines) -> lines.sumOf { OcrLayout.letters(it.text) } }
 
     // --- DOCX --------------------------------------------------------------------------------
 

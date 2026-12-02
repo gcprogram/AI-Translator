@@ -68,6 +68,9 @@ object LanguageDetector {
         return null
     }
 
+    /** Funktionswörter einer Sprache (leer, wenn es keine Liste gibt); die Texterkennung prüft damit die Lage der Seite. */
+    fun functionWords(code: String): Set<String> = STOPWORDS[code] ?: emptySet()
+
     /** Sprachcode ("fr", "de", …) oder null, wenn der Text zu kurz oder nicht eindeutig ist. */
     fun detect(text: String): String? {
         val sample = sample(text)
@@ -94,7 +97,7 @@ object LanguageDetector {
         if (images > 0) {
             throw IllegalStateException(
                 "Das Dokument enthält keinen lesbaren Text, nur $images Bild(er): vermutlich gescannte Seiten oder ein Bilderbuch. " +
-                    "Dafür wäre eine Texterkennung (OCR) nötig; die gibt es noch nicht.",
+                    "Dafür ist eine Texterkennung (OCR) nötig: Menü → Texterkennung.",
             )
         }
         throw IllegalStateException("Das Dokument enthält keinen lesbaren Text.")

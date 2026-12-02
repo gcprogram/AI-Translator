@@ -77,7 +77,7 @@ import app.aitranslator.core.imageIds
 import app.aitranslator.io.ExportFormat
 import kotlinx.coroutines.launch
 
-private enum class Screen { MAIN, SETTINGS, GLOSSARY }
+private enum class Screen { MAIN, SETTINGS, GLOSSARY, OCR }
 
 @Composable
 fun TranslatorApp(vm: MainViewModel) {
@@ -111,19 +111,31 @@ fun TranslatorApp(vm: MainViewModel) {
     }
 
     when (screen) {
-        Screen.MAIN -> MainScreen(state, vm, snackbar, onSettings = { screen = Screen.SETTINGS }, onGlossary = { screen = Screen.GLOSSARY })
+        Screen.MAIN -> MainScreen(state, vm, snackbar, onSettings = { screen = Screen.SETTINGS }, onGlossary = { screen = Screen.GLOSSARY },
+            onOcr = { screen = Screen.OCR })
+        Screen.OCR -> OcrScreen(state, vm, snackbar, onBack = { screen = Screen.MAIN }, onSettings = { screen = Screen.SETTINGS },
+            onTranslate = { vm.translateOcr(); screen = Screen.MAIN })
         Screen.SETTINGS -> SettingsScreen(state, vm, snackbar, onBack = { screen = Screen.MAIN })
         Screen.GLOSSARY -> GlossaryScreen(state, vm, snackbar, onBack = { screen = Screen.MAIN })
     }
 
     state.glossaryReview?.let { proposal -> GlossaryReviewDialog(proposal, onDone = vm::confirmGlossaryReview) }
+    state.ocrQuestion?.let { question ->
+        AlertDialog(
+            onDismissRequest = { vm.answerOcr(false) },
+            title = { Text("Texterkennung") },
+            text = { Text(question) },
+            confirmButton = { TextButton(onClick = { vm.answerOcr(true) }) { Text("Erkennen") } },
+            dismissButton = { TextButton(onClick = { vm.answerOcr(false) }) { Text("Nein") } },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MainScreen(
     state: UiState, vm: MainViewModel, snackbar: SnackbarHostState,
-    onSettings: () -> Unit, onGlossary: () -> Unit,
+    onSettings: () -> Unit, onGlossary: () -> Unit, onOcr: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
@@ -163,6 +175,7 @@ private fun MainScreen(
                             onClick = { menuOpen = false; showFormats = true })
                         DropdownMenuItem(text = { Text("Suchen und Ersetzen…") }, enabled = state.sections.isNotEmpty(),
                             onClick = { menuOpen = false; showFind = true })
+                        DropdownMenuItem(text = { Text("Texterkennung (OCR)…") }, onClick = { menuOpen = false; onOcr() })
                         DropdownMenuItem(text = { Text("Glossar…") }, onClick = { menuOpen = false; onGlossary() })
                         DropdownMenuItem(text = { Text("Einstellungen…") }, onClick = { menuOpen = false; onSettings() })
                     }
@@ -201,7 +214,8 @@ private fun MainScreen(
 
             if (state.sections.isEmpty() && state.pending.isEmpty()) {
                 Text(
-                    "Datei wählen (TXT, MD, PDF, DOCX, EPUB), um sie über LM Studio im Netzwerk zu übersetzen. " +
+                    "Datei wählen (TXT, MD, PDF, DOCX, EPUB, JPG/PNG), um sie über LM Studio im Netzwerk zu übersetzen. " +
+                        "Gescannte Dokumente werden nach Rückfrage mit Texterkennung gelesen (Menü → Texterkennung). " +
                         "Server, Token und Modell stehen in den Einstellungen.",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 16.dp),
                 )
@@ -378,7 +392,7 @@ private fun LanguageDropdown(code: String, enabled: Boolean, modifier: Modifier 
 }
 
 @Composable
-private fun FormatDialog(onDismiss: () -> Unit, onPick: (ExportFormat) -> Unit) {
+internal fun FormatDialog(onDismiss: () -> Unit, onPick: (ExportFormat) -> Unit) {
     var selected by remember { mutableStateOf(ExportFormat.DOCX) }
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -40,6 +40,17 @@ import app.aitranslator.data.SessionStore
 import app.aitranslator.io.DocumentReader
 import app.aitranslator.io.ExportFormat
 import app.aitranslator.io.Exporters
+import app.aitranslator.core.OcrLanguages
+import app.aitranslator.core.OcrLayout
+import app.aitranslator.core.imageIds
+import app.aitranslator.ocr.OcrCancelled
+import app.aitranslator.ocr.OcrDocuments
+import app.aitranslator.ocr.OcrEngine
+import app.aitranslator.ocr.OcrResult
+import app.aitranslator.ocr.PdfPages
+import android.provider.DocumentsContract
+import kotlinx.coroutines.isActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +96,21 @@ data class UiState(
     val download: DownloadUi? = null,
     /** Zählt hoch, wenn sich die Modelldateien auf dem Gerät ändern (Liste in den Einstellungen neu lesen). */
     val modelsVersion: Int = 0,
+    /** Bildschirm „Texterkennung“. */
+    val ocr: OcrUi = OcrUi(),
+    /** Rückfrage während des Übersetzens: Dokument ohne Text mit Texterkennung lesen? */
+    val ocrQuestion: String? = null,
+    /** Zählt hoch, wenn sich die Sprachdateien der Texterkennung ändern. */
+    val ocrVersion: Int = 0,
+)
+
+/** Ergebnis der Texterkennung (im Bildschirm korrigierbar). */
+data class OcrUi(
+    val text: String = "",
+    val sourceName: String = "",
+    val pages: Int = 0,
+    val language: String? = null,
+    val info: String = "",
 )
 
 data class DownloadUi(val id: String, val title: String, val done: Long, val total: Long)
@@ -101,6 +127,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var job: Job? = null
     private var saveJob: Job? = null
     private var reviewReply: CompletableDeferred<Map<String, String>>? = null
+    private var ocrReply: CompletableDeferred<Boolean>? = null
+    /** Bilder des Texterkennungs-Ergebnisses (ausgeschnittene Abbildungen). */
+    private var ocrImages = ImageCollector()
 
     // Restzeit-Schätzung: bisheriges Tempo (Zeichen pro Zeit) auf den Rest hochgerechnet
     private var etaStartNanos = 0L
@@ -337,7 +366,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var imageNote = ""
 
     private suspend fun runDocument(uri: Uri, chosen: Config) = guarded("Extrahiere Text (verlinkte Bilder werden geladen)…") {
-        val (name, text, collected) = withContext(Dispatchers.IO) { readDocument(uri) }
+        val (name, text, collected) = readWithOcr(uri, chosen)
+        translateText(name, text, collected, chosen)
+    }
+
+    private suspend fun translateText(name: String, text: String, collected: ImageCollector, chosen: Config) {
         imageNote = if (collected.failed.isEmpty()) "" else " ${collected.failed.size} Bild(er) aus dem Original waren nicht ladbar und fehlen."
         if (text.isEmpty()) throw IllegalStateException("Die Datei konnte nicht gelesen werden oder ist leer.")
         LanguageDetector.checkHasText(text)
@@ -366,14 +399,246 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         translateChunks(pipeline, chunks, glossary, initialContext = null)
     }
 
-    private fun readDocument(uri: Uri): Triple<String, String, ImageCollector> {
+    private fun readBytes(uri: Uri): Pair<String, ByteArray> {
         val resolver = getApplication<Application>().contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) cursor.getString(0) else null
         } ?: uri.lastPathSegment.orEmpty()
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("Datei kann nicht geöffnet werden.")
+        return name to bytes
+    }
+
+    /**
+     * Dokument lesen; gescannte Seiten nach Rückfrage mit Texterkennung, Bilder (JPG/PNG) direkt. Gemischte PDFs nur, wenn das in
+     * den Einstellungen eingeschaltet ist.
+     */
+    private suspend fun readWithOcr(uri: Uri, config: Config): Triple<String, String, ImageCollector> {
+        val (name, bytes) = withContext(Dispatchers.IO) { readBytes(uri) }
+        val ext = DocumentReader.extensionOf(name)
+        if (OcrDocuments.isImage(name)) return recognizeForTranslation(name, bytes, config)
+        if (ext == "pdf" && config.ocrMixed) {
+            val empty = withContext(Dispatchers.IO) {
+                PdfPages(bytes, getApplication<Application>().cacheDir).use { OcrDocuments.pdfPagesNeedingOcr(bytes, it.pageCount, mixed = true) }
+            }
+            if (empty > 0 && askOcr("$empty Seite(n) des PDFs enthalten keinen Text (gescannt?). Mit Texterkennung lesen?")) {
+                return recognizeForTranslation(name, bytes, config)
+            }
+        }
         val collector = ImageCollector()
-        return Triple(name, DocumentReader.read(name, bytes, collector), collector)
+        val text = withContext(Dispatchers.IO) { DocumentReader.read(name, bytes, collector) }
+        if (ext in OcrDocuments.OCR_EXTENSIONS && runCatching { LanguageDetector.checkHasText(text) }.isFailure &&
+            askOcr("Das Dokument enthält keinen lesbaren Text, vermutlich gescannte Seiten. Texterkennung starten?")
+        ) return recognizeForTranslation(name, bytes, config)
+        return Triple(name, text, collector)
+    }
+
+    private suspend fun recognizeForTranslation(name: String, bytes: ByteArray, config: Config): Triple<String, String, ImageCollector> {
+        val collector = ImageCollector()
+        val result = recognize(config, collector) { engine, progress ->
+            OcrDocuments.recognize(name, bytes, engine, getApplication<Application>().cacheDir, collector, config.ocrMixed, progress)
+        }
+        return Triple(name, result.text, collector)
+    }
+
+    // --- Texterkennung -----------------------------------------------------------------------
+
+    /** Ordner mit den Sprachdateien (enthält `tessdata/`). */
+    fun ocrDataDir(): File = File(getApplication<Application>().filesDir, "tesseract")
+
+    fun installedOcrLanguages(): Set<String> =
+        OcrLanguages.ALL.filter { File(ocrDataDir(), "tessdata/${it.fileName}").isFile }.map { it.code }.toSet()
+
+    fun setOcrLanguage(code: String, selected: Boolean) {
+        val config = _state.value.config
+        val languages = if (selected) (config.ocrLanguages + code).distinct() else config.ocrLanguages - code
+        saveConfig(config.copy(ocrLanguages = languages))
+    }
+
+    /** Lädt die gewählten, noch fehlenden Sprachdateien nacheinander. */
+    fun downloadOcrLanguages() {
+        val s = _state.value
+        if (s.running || s.download != null) return
+        val missing = s.config.ocrLanguages.filter { it !in installedOcrLanguages() }.mapNotNull { OcrLanguages.byCode(it) }
+        if (missing.isEmpty()) {
+            _state.update { it.copy(message = "Alle gewählten Sprachen sind vorhanden.") }
+            return
+        }
+        downloadJob = viewModelScope.launch {
+            try {
+                for (lang in missing) {
+                    _state.update { it.copy(download = DownloadUi("ocr", "Texterkennung ${lang.title}", 0, lang.sizeBytes)) }
+                    downloadFile(lang.url, File(ocrDataDir(), "tessdata/${lang.fileName}"), lang.sizeBytes) { done, total ->
+                        _state.update { it.copy(download = DownloadUi("ocr", "Texterkennung ${lang.title}", done, total)) }
+                    }
+                }
+                _state.update { it.copy(message = "${missing.size} Sprache(n) für die Texterkennung geladen.") }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(message = "Download abgebrochen.") }
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(message = e.message ?: e.toString()) }
+            } finally {
+                _state.update { it.copy(download = null, ocrVersion = it.ocrVersion + 1) }
+            }
+        }
+    }
+
+    fun deleteOcrLanguage(code: String) {
+        val lang = OcrLanguages.byCode(code) ?: return
+        File(ocrDataDir(), "tessdata/${lang.fileName}").delete()
+        _state.update { it.copy(ocrVersion = it.ocrVersion + 1) }
+    }
+
+    /** Erkennung mit Fortschritt in der Statuszeile; Abbrechen = Coroutine abbrechen. */
+    private suspend fun recognize(
+        config: Config, collector: ImageCollector,
+        work: (OcrEngine, (Int, Int, String) -> Unit) -> OcrResult,
+    ): OcrResult = withContext(Dispatchers.IO) {
+        val languages = OcrLanguages.ordered(config.ocrLanguages, installedOcrLanguages(), config.langSource)
+        val context = coroutineContext
+        try {
+            OcrEngine(ocrDataDir(), languages, collector, config.ocrKeepImages, isCancelled = { !context.isActive }).use { engine ->
+                work(engine) { done, total, text ->
+                    _state.update { it.copy(status = "Texterkennung: $text", progress = if (total > 0) done.toFloat() / total else 0f) }
+                    TranslationService.update(getApplication(), "Texterkennung: $text", if (total > 0) done * 100 / total else null)
+                }
+            }
+        } catch (e: OcrCancelled) {
+            throw CancellationException("Abgebrochen.")
+        }
+    }
+
+    private suspend fun askOcr(question: String): Boolean {
+        val reply = CompletableDeferred<Boolean>()
+        ocrReply = reply
+        _state.update { it.copy(ocrQuestion = question) }
+        return try {
+            reply.await()
+        } finally {
+            ocrReply = null
+            _state.update { it.copy(ocrQuestion = null) }
+        }
+    }
+
+    fun answerOcr(yes: Boolean) {
+        ocrReply?.complete(yes)
+    }
+
+    /** Bildschirm „Texterkennung“: Datei erkennen, ohne gleich zu übersetzen. */
+    fun recognizeFile(uri: Uri) = startOcr { config ->
+        val (name, bytes) = withContext(Dispatchers.IO) { readBytes(uri) }
+        if (DocumentReader.extensionOf(name) !in OcrDocuments.OCR_EXTENSIONS) throw IllegalArgumentException("Bitte ein PDF, EPUB, DOCX oder JPG/PNG wählen.")
+        val collector = ImageCollector()
+        name to (collector to recognize(config, collector) { engine, progress ->
+            OcrDocuments.recognize(name, bytes, engine, getApplication<Application>().cacheDir, collector, config.ocrMixed, progress)
+        })
+    }
+
+    /** Bildschirm „Texterkennung“: alle JPG/PNG eines Ordners (Dateiwähler für Ordner) in natürlicher Reihenfolge. */
+    fun recognizeFolder(tree: Uri) = startOcr { config ->
+        val resolver = getApplication<Application>().contentResolver
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val found = mutableMapOf<String, String>() // Name → Dokument-ID
+        withContext(Dispatchers.IO) {
+            resolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val name = c.getString(1) ?: continue
+                    if (OcrDocuments.isImage(name)) found[name] = c.getString(0)
+                }
+            }
+        }
+        val names = OcrDocuments.naturalOrder(found.keys.toList())
+        val collector = ImageCollector()
+        val folderName = DocumentsContract.getTreeDocumentId(tree).substringAfterLast('/').substringAfterLast(':').ifEmpty { "Bilder" }
+        folderName to (collector to recognize(config, collector) { engine, progress ->
+            OcrDocuments.recognizeImages(names, { i ->
+                val uri = DocumentsContract.buildDocumentUriUsingTree(tree, found.getValue(names[i]))
+                resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("${names[i]} lässt sich nicht öffnen.")
+            }, engine, progress)
+        })
+    }
+
+    private fun startOcr(work: suspend (Config) -> Pair<String, Pair<ImageCollector, OcrResult>>) {
+        val s = _state.value
+        if (s.running) return
+        if (installedOcrLanguages().isEmpty()) {
+            _state.update { it.copy(message = "Zuerst eine Sprache für die Texterkennung laden (Einstellungen → Texterkennung).") }
+            return
+        }
+        job = viewModelScope.launch {
+            _state.update { it.copy(running = true, status = "Texterkennung startet…", progress = 0f) }
+            TranslationService.start(getApplication())
+            try {
+                val (name, outcome) = work(_state.value.config)
+                val (collector, result) = outcome
+                ocrImages = collector
+                val figures = imageIds(result.text).size
+                _state.update {
+                    it.copy(
+                        ocr = OcrUi(result.text, name, result.pages, result.language,
+                            if (result.text.isBlank()) "Es wurde kein Text erkannt."
+                            else "${result.pages} Seite(n) erkannt, ${result.text.length} Zeichen, $figures Abbildung(en)."),
+                        status = "Texterkennung abgeschlossen.", progress = 1f,
+                    )
+                }
+            } catch (e: CancellationException) {
+                _state.update { it.copy(status = "Abgebrochen.") }
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(status = "Fehler", message = e.message ?: e.toString()) }
+            } finally {
+                _state.update { it.copy(running = false) }
+                TranslationService.stop(getApplication())
+            }
+        }
+    }
+
+    fun editOcrText(text: String) = _state.update { it.copy(ocr = it.ocr.copy(text = text)) }
+
+    fun stripOcrImages() = _state.update {
+        val count = imageIds(it.ocr.text).size
+        it.copy(ocr = it.ocr.copy(text = OcrLayout.stripImages(it.ocr.text), info = "$count Bild(er) entfernt."))
+    }
+
+    fun suggestedOcrFileName(format: ExportFormat): String =
+        "${_state.value.ocr.sourceName.substringBeforeLast('.').ifEmpty { "Texterkennung" }}.${format.extension}"
+
+    fun exportOcr(format: ExportFormat, uri: Uri) {
+        val ocr = _state.value.ocr
+        if (ocr.text.isBlank()) return
+        val lookup = ocrImages.images
+        viewModelScope.launch {
+            val message = withContext(Dispatchers.IO) {
+                try {
+                    val out = getApplication<Application>().contentResolver.openOutputStream(uri, "w")
+                        ?: throw IllegalStateException("Ziel kann nicht geschrieben werden.")
+                    out.use {
+                        Exporters.export(format, ocr.text.trim(), ocr.sourceName.substringBeforeLast('.').ifEmpty { "Texterkennung" },
+                            ocr.language ?: _state.value.config.langSource, it) { id -> lookup[id] }
+                    }
+                    "Gespeichert."
+                } catch (e: Exception) {
+                    "Speichern fehlgeschlagen: ${e.message ?: e}"
+                }
+            }
+            _state.update { it.copy(message = message) }
+        }
+    }
+
+    /** Erkannten Text übersetzen (wie ein gelesenes Dokument). */
+    fun translateOcr() {
+        val s = _state.value
+        if (s.running || s.ocr.text.isBlank()) return
+        val config = s.config
+        if (!config.isConfigured) {
+            _state.update { it.copy(message = "Bitte zuerst in den Einstellungen ein Modell wählen.") }
+            return
+        }
+        val collector = ocrImages
+        val chosen = if (s.ocr.language != null && s.ocr.language != config.langSource) config.copy(langSource = s.ocr.language) else config
+        job = viewModelScope.launch {
+            guarded("Übersetze erkannten Text…") { translateText(s.ocr.sourceName, s.ocr.text, collector, chosen) }
+        }
     }
 
     /** Vorschaubild zu einer Bild-Nummer (kleiner dekodiert), oder null, wenn es sich nicht darstellen lässt. */

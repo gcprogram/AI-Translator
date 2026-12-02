@@ -96,8 +96,18 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Text oder Bild) nach und erkennt dann; JPG/PNG werden direkt erkannt. EPUB/DOCX: Bilder ≥700 px gelten als Seiten. Konfig: `ocr_languages`, `ocr_mixed`,
   `ocr_keep_images`. **Geprüft** an `scantest1.pdf` (8 Seiten, Flachbettscan mit schwarzem Rand, Seiten 1–2 auf dem Kopf, 176 s, Text gut bis auf Buchstaben
   im Schatten am Bundsteg) und `scantest2.pdf` (3 Seiten; Seite 3 ein Handyfoto mit gewölbten Zeilen: weitgehend Müll – Entzerrung fehlt). Beide Dateien sind
-  gitignored (Buchinhalt). **Android/AI-Chat-MCP: noch nicht gebaut** (geplant: Tesseract4Android, gleiche Layoutlogik in Kotlin). Später gewünscht:
+  gitignored (Buchinhalt). Später gewünscht:
   durchsuchbares PDF als Exportformat.
+  **Android-App (Translator):** gleiche Logik in Kotlin: `core/OcrLayout.kt` (1:1 zu `ocr_layout.py`), `core/OcrImage.kt` (Hintergrund, Abbildungen, Lage),
+  `core/OcrLanguages.kt`, `ocr/OcrEngine.kt` (**Tesseract4Android 4.9.0 openmp von JitPack**, `TessBaseAPI` + `ResultIterator` RIL_TEXTLINE, Seiten über Androids
+  `PdfRenderer`, Bilder über `BitmapFactory` mit A4-Annahme), `ocr/OcrDocuments.kt` (PDF, gemischt: Textseiten über `DocumentReader.readPdfPages` mit PDFBox,
+  EPUB/DOCX-Seitenbilder, Bildordner per `OpenDocumentTree` in natürlicher Reihenfolge). Sprachdateien in `filesDir/tesseract/tessdata` (Einstellungen →
+  Texterkennung: wählen, „Fehlende Sprachen laden“, löschen; Schalter „Gemischte PDFs“, „Abbildungen übernehmen“). Menü → „Texterkennung (OCR)…“ (Datei/Bildordner,
+  Text korrigierbar, Speichern, Bilder entfernen, Übersetzen); „Datei übersetzen…“ fragt bei Dokumenten ohne Text (Dialog) und erkennt JPG/PNG direkt.
+  Tests: `OcrLayoutTest` (JVM, spiegelt die Python-Tests), `OcrDeviceTest` (Gerät; braucht `adb push tessdata/deu.traineddata /data/local/tmp/`,
+  optional `/data/local/tmp/scan.pdf` für einen echten Scan, Ergebnis im Logcat). Im Emulator geprüft: Download der Sprachen, Erkennung von scantest2 über den
+  Dateiwähler, Bilder entfernen, DOCX-Export, scantest1 (8 Seiten 148 s, gleiche Qualität wie am PC). **Nicht geprüft:** die Rückfrage im Übersetzungslauf am
+  Gerät (ohne Modell), Bildordner-Auswahl, echtes Handy (Tempo, Speicher bei 300 dpi: ~35 MB je Seite). **AI-Chat-MCP: noch nicht nachgezogen.**
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
@@ -140,8 +150,8 @@ powershell -File scriptsuild_exe.ps1                              # dist\AI-Tra
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 172 JVM-Tests
-./gradlew connectedDebugAndroidTest    # 146 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
+./gradlew testDebugUnitTest            # 212 JVM-Tests
+./gradlew connectedDebugAndroidTest    # 229 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 
 ## Offene Aufgaben (Reihenfolge)

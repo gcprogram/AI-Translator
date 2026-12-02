@@ -1,0 +1,257 @@
+package app.aitranslator.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Entspricht LayoutTests und FigureTests in tests/test_ocr.py des Desktop-Programms. */
+class OcrLayoutTest {
+    private val h = 12.0
+    private val pitch = 16.0
+
+    private fun body(lines: List<Pair<Double, String>>, xRight: Double = 500.0, top: Double = 100.0, left: Double = 72.0): MutableList<OcrLine> =
+        lines.mapIndexed { i, (indent, text) ->
+            val y = top + i * pitch
+            val right = if (text.length > 40) xRight else left + indent + text.length * 5.5
+            OcrLine(left + indent, y, right, y + h, text)
+        }.toMutableList()
+
+    private fun page(lines: MutableList<OcrLine>) = OcrPage(lines, 595.0, 842.0)
+
+    @Test
+    fun paragraphsFromIndentAndHyphenation() {
+        val lines = body(listOf(
+            15.0 to "Wir wurden vom grünen Zimmer direkt in einen langen golde-",
+            0.0 to "nen Korridor teleportiert, der an den Gang erinnerte, den wir",
+            0.0 to "bei unserer Ankunft betreten hatten.",
+            15.0 to "Donut hob den Blick. »Carl, schau nur! Wir sind im Freien!«",
+            0.0 to "Neben ihr stieß Mongo ein verunsichertes Krächzen aus.",
+            15.0 to "»Wie enttäuschend«, sagte Donut.",
+            15.0 to "Wände und Boden bestanden aus goldfarbenen Ziegeln. Ein Teppich",
+            0.0 to "führte zu einer Tür am Ende des One-Night-",
+            0.0 to "Stand-Gangs, und wir drei blieben stehen und sahen uns um, lange.",
+        ))
+        val paragraphs = OcrLayout.buildText(listOf(page(lines))).split("\n\n")
+        assertEquals(paragraphs.toString(), 4, paragraphs.size)
+        assertTrue("goldenen Korridor" in paragraphs[0])
+        assertEquals("»Wie enttäuschend«, sagte Donut.", paragraphs[2])
+        assertTrue("One-Night-Stand-Gangs" in paragraphs[3])
+    }
+
+    @Test
+    fun shortLineWithSentenceEndClosesParagraphWithoutIndent() {
+        val lines = body(listOf(
+            0.0 to "Der erste Absatz hat keinen Einzug, aber eine kurze letzte",
+            0.0 to "Zeile am Ende.",
+            0.0 to "Der zweite Absatz beginnt ebenfalls ganz links und läuft weiter",
+            0.0 to "bis hierher.",
+        ))
+        assertEquals(2, OcrLayout.buildText(listOf(page(lines))).split("\n\n").size)
+    }
+
+    @Test
+    fun centeredMottoStaysTogetherAndGapSeparatesAuthor() {
+        val lines = mutableListOf(
+            OcrLine(99.0, 129.0, 460.0, 152.0, "Wer eine Katze am Schwanz hochhebt, lernt etwas,"),
+            OcrLine(117.0, 155.0, 440.0, 175.0, "das man auf keine andere Weise lernen kann."),
+            OcrLine(212.0, 207.0, 348.0, 222.0, "MARK TWAIN"),
+        )
+        assertEquals(
+            listOf("Wer eine Katze am Schwanz hochhebt, lernt etwas, das man auf keine andere Weise lernen kann.", "MARK TWAIN"),
+            OcrLayout.buildText(listOf(page(lines))).split("\n\n"),
+        )
+    }
+
+    @Test
+    fun paragraphContinuesOverPageBreakAndPageNumbersVanish() {
+        val first = body(listOf(15.0 to "Der Mann trug einen Smoking und wartete auf uns. Seine Haut war dunkel-"))
+        first += OcrLine(500.0, 790.0, 507.0, 801.0, "7")
+        val second = mutableListOf(OcrLine(500.0, 30.0, 507.0, 41.0, "8"))
+        second += body(listOf(
+            0.0 to "grau, aus seiner Stirn ragten zwei kurze Hörner und er lächelte breit.",
+            15.0 to "Ein neuer Absatz beginnt hier mit Einzug und geht noch etwas weiter.",
+        ))
+        val text = OcrLayout.buildText(listOf(page(first), page(second)))
+        val paragraphs = text.split("\n\n")
+        assertEquals(text, 2, paragraphs.size)
+        assertTrue("dunkelgrau, aus seiner Stirn" in paragraphs[0])
+        assertFalse("7" in text)
+        assertFalse("8" in text)
+    }
+
+    @Test
+    fun runningHeadersAreRemoved() {
+        val pages = (0 until 4).map { n ->
+            val lines = mutableListOf(OcrLine(200.0, 30.0, 400.0, 40.0, "DUNGEON CRAWLER CARL ${n + 10}"))
+            lines += body(listOf(15.0 to "Seite $n: Dieser Absatz ist lang genug, um als Fließtext zu gelten, wirklich.", 0.0 to "Und hier endet er."))
+            page(lines)
+        }
+        val text = OcrLayout.buildText(pages)
+        assertFalse("DUNGEON" in text)
+        assertEquals(4, text.split("\n\n").size)
+    }
+
+    @Test
+    fun twoColumnsAreReadLeftThenRight() {
+        val lines = mutableListOf<OcrLine>()
+        for (i in 0 until 8) {
+            val y = 100 + i * pitch
+            lines += OcrLine(300.0, y, 520.0, y + h, "rechts $i mit genug Text für eine Zeile")
+            lines += OcrLine(72.0, y, 290.0, y + h, "links $i mit genug Text für eine Zeile")
+        }
+        lines += OcrLine(72.0, 60.0, 520.0, 80.0, "Ein Titel über beide Spalten hinweg, recht lang")
+        val texts = OcrLayout.orderLines(lines).map { it.text }
+        assertTrue(texts[0].startsWith("Ein Titel"))
+        assertEquals((0 until 8).map { "links $it" }, texts.subList(1, 9).map { it.take(7) })
+        assertEquals((0 until 8).map { "rechts $it" }, texts.subList(9, 17).map { it.take(8) })
+    }
+
+    @Test
+    fun singleColumnWithShortDialogueLinesIsNotSplit() {
+        val lines = body(listOf(15.0 to "»Hallo«, sagte er.", 15.0 to "»Hallo«, sagte sie und lachte.", 15.0 to "»Na?«",
+            15.0 to "Dann gingen beide weiter, ohne noch ein Wort zu sagen, bis zum Tor.", 0.0 to "Ende."))
+        assertEquals(1, OcrLayout.orderLines(lines).map { it.group }.toSet().size)
+    }
+
+    @Test
+    fun footnotesFollowTheRunningParagraph() {
+        val lines = body(listOf(15.0 to "Der Text läuft hier¹ und endet nicht auf dieser Seite, sondern geht",
+            0.0 to "weiter auf der nächsten Seite, so wie es bei Büchern oft vorkommt, und"))
+        lines += OcrLine(72.0, 700.0, 400.0, 708.0, "¹ Eine Fußnote in kleiner Schrift.")
+        val second = body(listOf(0.0 to "hier ist der Absatz zu Ende.", 15.0 to "Neuer Absatz nach der Fußnote, lang genug für eine Zeile."))
+        val text = OcrLayout.buildText(listOf(page(lines), page(second)))
+        val paragraphs = text.split("\n\n")
+        assertEquals(text, 3, paragraphs.size)
+        assertTrue(paragraphs[0].endsWith("hier ist der Absatz zu Ende."))
+        assertEquals("¹ Eine Fußnote in kleiner Schrift.", paragraphs[1])
+    }
+
+    @Test
+    fun noiseFromGutterAndBordersIsRemoved() {
+        val lines = body(listOf(0.0 to "Ein ganz normaler Satz, der lang genug ist, um als Text zu zählen.",
+            0.0 to "Noch ein langer Satz, damit der Textbereich klar erkennbar ist."))
+        lines += listOf(OcrLine(20.0, 100.0, 25.0, 112.0, "|"), OcrLine(20.0, 120.0, 30.0, 132.0, "4 A"), OcrLine(15.0, 140.0, 30.0, 152.0, "ue"),
+            OcrLine(300.0, 300.0, 330.0, 312.0, "| az"), OcrLine(300.0, 320.0, 310.0, 332.0, "::"))
+        assertEquals(2, OcrLayout.removeNoise(lines).size)
+    }
+
+    @Test
+    fun largeLineBecomesHeadingButCurvedPhotoLineDoesNot() {
+        val lines = mutableListOf(OcrLine(72.0, 60.0, 200.0, 90.0, "Kapitel Eins"))
+        lines += body(listOf(15.0 to "Der Fließtext beginnt hier und ist lang genug, um als solcher zu gelten.",
+            0.0 to "Er geht noch eine Zeile weiter und endet dann.",
+            15.0 to "Noch ein Absatz, damit die übliche Zeilenhöhe klar ist, lang genug.", 0.0 to "Ende."), top = 110.0)
+        lines += OcrLine(72.0, 200.0, 500.0, 240.0, "us seiner Stirn ragten zwei kurze Hörner er war")
+        val text = OcrLayout.buildText(listOf(page(lines)))
+        assertTrue(text, text.startsWith("# Kapitel Eins\n\n"))
+        assertFalse("# us seiner" in text)
+    }
+
+    @Test
+    fun tableRowsKeepCellsApart() {
+        val lines = body(listOf(15.0 to "Vor der Tabelle steht ein normaler Absatz, der lang genug ist, gut."))
+        listOf("Stufe" to "Bonus", "1" to "5 %", "2" to "10 %").forEachIndexed { i, (a, b) ->
+            val y = 140 + i * pitch
+            lines += OcrLine(72.0, y, 110.0, y + h, a)
+            lines += OcrLine(300.0, y, 340.0, y + h, b)
+        }
+        assertTrue("Stufe | Bonus" in OcrLayout.buildText(listOf(page(lines))).split("\n\n"))
+    }
+
+    @Test
+    fun followOrderMergesPiecesDropsFragmentsAndPlacesFigures() {
+        val lines = listOf(
+            OcrLine(92.0, 346.0, 240.0, 364.0, "Neben ihr stieß Mongo"), OcrLine(254.0, 346.0, 470.0, 364.0, "ein Krächzen aus."),
+            OcrLine(61.0, 304.0, 268.0, 346.0, "Mordecai - Inkubus."), OcrLine(368.0, 304.0, 400.0, 337.0, "I A ?"),
+            OcrLine(92.0, 400.0, 470.0, 416.0, "Nach dem Bild geht der Text weiter, ganz normal."),
+            OcrLine(150.0, 368.0, 300.0, 395.0, image = 7),
+        )
+        val texts = OcrLayout.followOrder(lines).map { if (it.image == null) it.text else "[${it.image}]" }
+        assertEquals(listOf("Neben ihr stieß Mongo ein Krächzen aus.", "Mordecai - Inkubus.", "[7]",
+            "Nach dem Bild geht der Text weiter, ganz normal."), texts)
+    }
+
+    @Test
+    fun goodLine() {
+        assertTrue(OcrLayout.isGoodLine("Willkommen auf Ebene 3"))
+        for (junk in listOf("wur v", "Ad v", "| az", "4 A", "©. ;", "?x ur. vo", "al g DA")) assertFalse(junk, OcrLayout.isGoodLine(junk))
+    }
+
+    @Test
+    fun imagesAppearAsTokens() {
+        val lines = body(listOf(15.0 to "Ein Absatz vor dem Bild, lang genug, um Fließtext zu sein, ja.", 0.0 to "Ende."))
+        lines += OcrLine(100.0, 200.0, 300.0, 400.0, image = 3)
+        assertEquals(listOf(3), imageIds(OcrLayout.buildText(listOf(page(lines)))))
+    }
+
+    @Test
+    fun stripImages() {
+        assertEquals("A\n\nB", OcrLayout.stripImages("A\n\n[[Bild 1]]\n\nB\n\n[[Bild 2]]"))
+    }
+
+    // --- Abbildungen, Hintergrund, Lage --------------------------------------------------------
+
+    private val w = 200
+    private val hh = 280
+    private fun canvas() = ByteArray(w * hh) { 255.toByte() }
+    private fun ByteArray.fill(x0: Int, y0: Int, x1: Int, y1: Int, value: Int = 0, step: Int = 1) {
+        for (y in y0 until y1) for (x in x0 until x1 step step) this[y * w + x] = value.toByte()
+    }
+
+    @Test
+    fun drawingIsFoundTextAndBorderAreNot() {
+        val img = canvas()
+        img.fill(60, 50, 110, 100, step = 2)
+        img.fill(20, 150, 180, 156)
+        img.fill(0, 200, 40, 280)
+        img.fill(120, 200, 170, 201)
+        val regions = OcrImage.findFigures(img, w, hh, listOf(OcrImage.Box(20, 150, 180, 156)), 36.0)
+        assertEquals(1, regions.size)
+        val r = regions[0]
+        assertTrue(r.toString(), r.x0 <= 60 && r.y0 <= 50 && r.x1 >= 110 && r.y1 >= 100)
+    }
+
+    @Test
+    fun frameWithoutContentIsNoFigure() {
+        val img = canvas()
+        img.fill(40, 40, 160, 41); img.fill(40, 120, 160, 121); img.fill(40, 40, 41, 121); img.fill(159, 40, 160, 121)
+        assertTrue(OcrImage.findFigures(img, w, hh, emptyList(), 36.0).isEmpty())
+    }
+
+    @Test
+    fun nearbyPartsAreMerged() {
+        val img = canvas()
+        img.fill(40, 40, 70, 80); img.fill(74, 40, 104, 80)
+        assertEquals(1, OcrImage.findFigures(img, w, hh, emptyList(), 36.0).size)
+    }
+
+    @Test
+    fun darkScannerAreaTurnsWhiteAndTextStays() {
+        val width = 300
+        val height = 200
+        val data = ByteArray(width * height) { 215.toByte() }
+        for (y in 0 until height) for (x in 0 until 60) data[y * width + x] = (20 + (x * 7 + y * 13) % 30).toByte()
+        for (y in 100 until 104) for (x in 120 until 260) data[y * width + x] = 40
+        val out = OcrImage.normalizeBackground(data, width, height, 300)
+        assertEquals(255, out[50 * width + 30].toInt() and 0xFF)
+        assertEquals(255, out[50 * width + 200].toInt() and 0xFF)
+        assertTrue((out[101 * width + 200].toInt() and 0xFF) < 100)
+    }
+
+    @Test
+    fun orientationScoreSeparatesUprightFromGarbage() {
+        val words = LanguageDetector.functionWords("de")
+        val upright = OcrImage.orientationScore(listOf("Wer eine Katze am Schwanz hochhebt, lernt etwas,", "das man auf keine andere Weise lernen kann."), words)
+        val garbage = OcrImage.orientationScore(listOf("NIVML Sav", "UUDY Uau1a] astayy 240puv 9194 fnv ur"), words)
+        assertTrue(upright > OcrImage.MIN_ORIENTATION)
+        assertTrue(garbage < OcrImage.MIN_ORIENTATION)
+    }
+
+    @Test
+    fun languageOrderPutsTheChosenSourceFirst() {
+        assertEquals(listOf("en", "de"), OcrLanguages.ordered(listOf("de", "en", "fr"), setOf("de", "en"), "en"))
+        assertEquals(listOf("de"), OcrLanguages.ordered(listOf("ko"), setOf("de"), "en"))
+        assertEquals("chi_sim.traineddata", OcrLanguages.byCode("zh")!!.fileName)
+    }
+}

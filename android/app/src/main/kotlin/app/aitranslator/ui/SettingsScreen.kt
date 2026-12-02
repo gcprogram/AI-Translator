@@ -1,5 +1,7 @@
 package app.aitranslator.ui
 
+import androidx.compose.material3.Checkbox
+import app.aitranslator.core.OcrLanguages
 import android.content.Intent
 import android.net.Uri
 import android.os.PowerManager
@@ -68,6 +70,8 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
     var useContext by remember { mutableStateOf(config.useContext) }
     var checkPronouns by remember { mutableStateOf(config.checkPronouns) }
     var detectLanguage by remember { mutableStateOf(config.detectLanguage) }
+    var ocrMixed by remember { mutableStateOf(config.ocrMixed) }
+    var ocrKeepImages by remember { mutableStateOf(config.ocrKeepImages) }
     var prompt by remember { mutableStateOf(config.translationPrompt) }
     var modelMenu by remember { mutableStateOf(false) }
     var backend by remember { mutableStateOf(config.backend) }
@@ -109,6 +113,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
                 backend = backend, deviceModelUri = deviceUri, deviceModelName = deviceName,
                 serverUrl = serverUrl, apiKey = apiKey, model = model.trim(), maxChunkChars = chars,
                 stream = stream, useContext = useContext, checkPronouns = checkPronouns, detectLanguage = detectLanguage, translationPrompt = prompt,
+                ocrMixed = ocrMixed, ocrKeepImages = ocrKeepImages,
             ),
         )
         onBack()
@@ -193,6 +198,9 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
             SwitchRow("Englisch → Deutsch: „she“ nie als „er“ (Hinweis, sonst Ersetzung)", checkPronouns) { checkPronouns = it }
             SwitchRow("Originalsprache aus dem Dokument erkennen (überstimmt die Auswahl)", detectLanguage) { detectLanguage = it }
             BatteryOptimizationRow()
+            OcrSettings(state, vm)
+            SwitchRow("Gemischte PDFs Seite für Seite prüfen (sonst gilt: ganzes Dokument Text oder Bild)", ocrMixed) { ocrMixed = it }
+            SwitchRow("Abbildungen aus Scans übernehmen (höchstens 100 dpi)", ocrKeepImages) { ocrKeepImages = it }
             OutlinedTextField(
                 prompt, { prompt = it }, label = { Text("Prompt (nicht TranslateGemma)") }, minLines = 3, maxLines = 6,
                 modifier = Modifier.fillMaxWidth(),
@@ -241,6 +249,40 @@ private fun DeviceModels(state: UiState, vm: MainViewModel, selectedUri: String,
                 Text(file.name, Modifier.weight(1f))
                 TextButton(onClick = { vm.deleteModel(file) }) { Text("Löschen") }
             }
+        }
+    }
+}
+
+/** Sprachdateien der Texterkennung: wählen, laden, löschen. Die Auswahl gilt sofort. */
+@Composable
+private fun OcrSettings(state: UiState, vm: MainViewModel) {
+    val installed = remember(state.ocrVersion) { vm.installedOcrLanguages() }
+    val downloading = state.download?.takeIf { it.id == "ocr" }
+    Text("Texterkennung (OCR) für gescannte Dokumente", style = MaterialTheme.typography.labelLarge)
+    Text(
+        "Sprachen der Vorlagen wählen; die passende wird an der ersten Seite erkannt. Jede Sprache ist eine Datei von 4–15 MB.",
+        style = MaterialTheme.typography.bodySmall,
+    )
+    OcrLanguages.ALL.forEach { lang ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = lang.code in state.config.ocrLanguages, onCheckedChange = { vm.setOcrLanguage(lang.code, it) })
+            Text(lang.title, Modifier.weight(1f))
+            if (lang.code in installed) {
+                Text("geladen", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { vm.deleteOcrLanguage(lang.code) }, enabled = downloading == null) { Text("Löschen") }
+            } else {
+                Text("fehlt, ${lang.sizeText}", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+    if (downloading != null) {
+        Text(downloading.title, style = MaterialTheme.typography.bodySmall)
+        LinearProgressIndicator(progress = { if (downloading.total > 0) downloading.done.toFloat() / downloading.total else 0f }, modifier = Modifier.fillMaxWidth())
+        OutlinedButton(onClick = vm::cancelDownload) { Text("Abbrechen") }
+    } else {
+        val missing = state.config.ocrLanguages.any { it !in installed }
+        OutlinedButton(onClick = vm::downloadOcrLanguages, enabled = missing && state.download == null && !state.running) {
+            Text("Fehlende Sprachen laden")
         }
     }
 }
