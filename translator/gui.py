@@ -10,6 +10,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+from .address import ADDRESS_AUTO, ADDRESS_DU, ADDRESS_SIE
 from .chunking import Chunk, split_into_chunks
 from .config import APP_DIR, BACKEND_LOCAL, BACKEND_SERVER, Config, normalize_server_url
 from .documents import SUPPORTED_EXTENSIONS, read_document
@@ -751,6 +752,11 @@ class TranslatorApp:
         detect = ttk.Checkbutton(common, text="Originalsprache aus dem Dokument erkennen (überstimmt die Auswahl)", variable=detect_language)
         check_pronouns = tk.BooleanVar(value=cfg.check_pronouns)
         pronouns = ttk.Checkbutton(common, text="Englisch → Deutsch: „she“ nie als „er“ (Hinweis, sonst Ersetzung)", variable=check_pronouns)
+        address = tk.StringVar(value=cfg.address)
+        address_box = ttk.Frame(common)
+        for value, text in ((ADDRESS_AUTO, "automatisch"), (ADDRESS_DU, "du"), (ADDRESS_SIE, "Sie")):
+            ttk.Radiobutton(address_box, text=text, value=value, variable=address).pack(side=tk.LEFT, padx=(0, 10))
+        ttk.Label(address_box, text="(„you“ im Deutschen)").pack(side=tk.LEFT)
         ocr_mixed = tk.BooleanVar(value=cfg.ocr_mixed)
         mixed = ttk.Checkbutton(common, text="Gemischte PDFs Seite für Seite prüfen (sonst gilt: ganzes Dokument Text oder Bild)", variable=ocr_mixed)
         prompt = tk.Text(common, height=5, width=48, wrap=tk.WORD); prompt.insert("1.0", cfg.translation_prompt)
@@ -758,9 +764,10 @@ class TranslatorApp:
         row(common, "Kontext:", 1, context)
         row(common, "Anzeige:", 2, stream_box)
         row(common, "Pronomen:", 3, pronouns)
-        row(common, "Sprache:", 4, detect)
-        row(common, "Texterkennung:", 5, mixed)
-        row(common, "Prompt (nicht TranslateGemma):", 6, prompt)
+        row(common, "Anrede:", 4, address_box)
+        row(common, "Sprache:", 5, detect)
+        row(common, "Texterkennung:", 6, mixed)
+        row(common, "Prompt (nicht TranslateGemma):", 7, prompt)
 
         def load_models() -> None:
             client = LLMClient(normalize_server_url(url.get()), key.get())
@@ -788,6 +795,7 @@ class TranslatorApp:
             cfg.model, cfg.max_chunk_chars = model.get().strip(), chars
             cfg.stream, cfg.use_context, cfg.check_pronouns = stream.get(), use_context.get(), check_pronouns.get()
             cfg.detect_language = detect_language.get()
+            cfg.address = address.get()
             cfg.ocr_mixed = ocr_mixed.get()
             cfg.translation_prompt = prompt.get("1.0", tk.END).strip()
             cfg.save()

@@ -316,10 +316,10 @@ class TranslationPipeline:
         def call() -> Completion:
             if cfg.is_translategemma:
                 return self.client.complete(
-                    cfg.model, gemma_prompt(text, cfg.lang_source, cfg.lang_target, terms, context, cfg.check_pronouns),
+                    cfg.model, gemma_prompt(text, cfg.lang_source, cfg.lang_target, terms, context, cfg.check_pronouns, cfg.address),
                     max_tokens=MAX_OUTPUT_TOKENS, temperature=temperature, stop=GEMMA_STOP, **extra,
                 )
-            system = chat_system_prompt(cfg.translation_prompt, cfg.lang_source, cfg.lang_target, terms)
+            system = chat_system_prompt(cfg.translation_prompt, cfg.lang_source, cfg.lang_target, terms, cfg.address)
             return self.client.chat(
                 cfg.model, chat_messages(system, text, context),
                 max_tokens=MAX_OUTPUT_TOKENS, temperature=temperature, **extra,

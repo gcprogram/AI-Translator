@@ -50,6 +50,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import app.aitranslator.core.ADDRESS_AUTO
+import app.aitranslator.core.ADDRESS_DU
+import app.aitranslator.core.ADDRESS_SIE
 import app.aitranslator.core.BACKEND_DEVICE
 import app.aitranslator.core.BACKEND_LMSTUDIO
 import app.aitranslator.core.MAX_CHUNK_CHARS
@@ -69,6 +72,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
     var stream by remember { mutableStateOf(config.stream) }
     var useContext by remember { mutableStateOf(config.useContext) }
     var checkPronouns by remember { mutableStateOf(config.checkPronouns) }
+    var address by remember { mutableStateOf(config.address) }
     var detectLanguage by remember { mutableStateOf(config.detectLanguage) }
     var ocrMixed by remember { mutableStateOf(config.ocrMixed) }
     var ocrKeepImages by remember { mutableStateOf(config.ocrKeepImages) }
@@ -112,7 +116,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
             vm.state.value.config.copy(
                 backend = backend, deviceModelUri = deviceUri, deviceModelName = deviceName,
                 serverUrl = serverUrl, apiKey = apiKey, model = model.trim(), maxChunkChars = chars,
-                stream = stream, useContext = useContext, checkPronouns = checkPronouns, detectLanguage = detectLanguage, translationPrompt = prompt,
+                stream = stream, useContext = useContext, checkPronouns = checkPronouns, address = address, detectLanguage = detectLanguage, translationPrompt = prompt,
                 ocrMixed = ocrMixed, ocrKeepImages = ocrKeepImages,
             ),
         )
@@ -196,6 +200,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
             SwitchRow("Übersetzung beim Entstehen anzeigen", stream) { stream = it }
             SwitchRow("Vorgängerabschnitt als Kontext mitsenden", useContext) { useContext = it }
             SwitchRow("Englisch → Deutsch: „she“ nie als „er“ (Hinweis, sonst Ersetzung)", checkPronouns) { checkPronouns = it }
+            AddressRow(address) { address = it }
             SwitchRow("Originalsprache aus dem Dokument erkennen (überstimmt die Auswahl)", detectLanguage) { detectLanguage = it }
             BatteryOptimizationRow()
             OcrSettings(state, vm)
@@ -316,6 +321,20 @@ private fun BackendChoice(label: String, selected: Boolean, onSelect: () -> Unit
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected = selected, onClick = onSelect)
         TextButton(onClick = onSelect) { Text(label) }
+    }
+}
+
+/** Anrede im Deutschen: automatisch (Modell entscheidet), du oder Sie. */
+@Composable
+private fun AddressRow(address: String, onChange: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text("Anrede im Deutschen („you“)")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            for ((value, label) in listOf(ADDRESS_AUTO to "automatisch", ADDRESS_DU to "du", ADDRESS_SIE to "Sie")) {
+                RadioButton(address == value, { onChange(value) })
+                Text(label, modifier = Modifier.padding(end = 12.dp))
+            }
+        }
     }
 }
 

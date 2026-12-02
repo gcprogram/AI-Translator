@@ -67,6 +67,11 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   (2) Danach ersetzt `fix_pronouns` deterministisch, wenn ein Absatz im Original nur weibliche und in der Übersetzung nur männliche Pronomen hat (er→sie, ihn→sie, ihm→ihr, seine…→ihre…; Absatzweise bei gleicher Absatzzahl, sonst
   über den Abschnitt). Nicht angefasst werden: „sein“ als Verb (ohne Endung nur vor einem großgeschriebenen Wort ersetzt), Absätze mit irgendeinem weiblichen Pronomen in der Übersetzung („er“ ist dann vermutlich „der Hund“).
   Die Ersetzung steht als erledigter Hinweis („Repariert: n Pronomen angepasst“). Nur diese Richtung (nicht umgekehrt: „sie“ ist auch Plural und Anrede). Am echten Modell noch nicht geprüft, ob der Prompt-Satz etwas bringt.
+- **Anrede du/Sie** (`translator/address.py`, Kotlin `core/Address.kt` in App und Chat-Projekt; Einstellung `address`, Werte `auto`/`du`/`sie`, Standard `auto` = Modell entscheidet;
+  Desktop: Einstellungen → Anrede, App: Einstellungen, Chat: Karte Translate): Bei du/Sie steht ein Satz im Anweisungstext (`address_hint`, je Gesprächszug; bei Nicht-TranslateGemma im
+  System-Prompt), nur bei Zielsprache Deutsch und bei englischem Original nur, wenn der Abschnitt „you/your/yours/yourself/yourselves“ enthält. Keine Ersetzung danach (anders als bei den
+  Pronomen: „Sie haben“ → „du hast“ ändert das Verb). Nicht über das Glossar: dessen Fehlprüfung findet „Sie“/„du“ in jedem Text („sie“, „durch“) und „you“ passt auf „young“.
+  Am echten Modell noch nicht geprüft, ob TranslateGemma 4B dem Satz folgt.
 - **Originalsprache erkennen** (`translator/langdetect.py`, Kotlin `core/LanguageDetector.kt` in App und Chat-Projekt; Einstellung `detect_language`/`detectLanguage`, Standard an): Vor dem Lauf
   wird die Sprache aus dem Text bestimmt (ohne Zusatzpaket: Schrift, bei lateinischer Schrift Funktionswörter aus 18 Sprachen, Stichprobe aus Anfang/Mitte/Ende); sie überstimmt die Auswahl
   und wird in die Auswahl übernommen. Unklar (zu kurz, gemischt, z. B. Norwegisch/Dänisch) → die gewählte Sprache bleibt. Ist das Original schon in der Zielsprache, stoppt der Lauf mit Hinweis.
@@ -145,13 +150,13 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 219 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
+set PYTHONPATH=. && python -m unittest discover -s tests      # 228 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 215 JVM-Tests
+./gradlew testDebugUnitTest            # 224 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 231 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 

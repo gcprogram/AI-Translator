@@ -1,6 +1,7 @@
 """Prompt-Aufbau. Der TranslateGemma-Prompt bildet das Chat-Template des Modells nach."""
 from __future__ import annotations
 
+from .address import ADDRESS_AUTO, address_hint
 from .languages import language_name, normalize_code
 from .pronouns import pronoun_hint
 
@@ -14,12 +15,14 @@ def _glossary_lines(glossary: dict[str, str]) -> str:
     return "; ".join(f"{term} = {translation}" for term, translation in sorted(glossary.items()))
 
 
-def _gemma_user_turn(text: str, source_code: str, target_code: str, glossary: dict[str, str], pronouns: bool = False) -> str:
+def _gemma_user_turn(text: str, source_code: str, target_code: str, glossary: dict[str, str], pronouns: bool = False,
+                     address: str = ADDRESS_AUTO) -> str:
     src, tgt = language_name(source_code), language_name(target_code)
     src_code, tgt_code = normalize_code(source_code), normalize_code(target_code)
     terms = f"Always translate these terms exactly as given: {_glossary_lines(glossary)}. " if glossary else ""
     if pronouns:
         terms += pronoun_hint(text, source_code, target_code)
+    terms += address_hint(text, source_code, target_code, address)
     return (
         f"<start_of_turn>user\n"
         f"You are a professional {src} ({src_code}) to {tgt} ({tgt_code}) translator. "
@@ -33,24 +36,29 @@ def _gemma_user_turn(text: str, source_code: str, target_code: str, glossary: di
 
 
 def gemma_prompt(text: str, source_code: str, target_code: str,
-                 glossary: dict[str, str] | None = None, context: Context | None = None, pronouns: bool = False) -> str:
+                 glossary: dict[str, str] | None = None, context: Context | None = None, pronouns: bool = False,
+                 address: str = ADDRESS_AUTO) -> str:
     """Roh-Prompt für /v1/completions (Template: jinja_template_aus_LM-Studio.txt, Variante 'text').
 
     Ergänzungen gegenüber dem Original-Template: Markdown soll erhalten bleiben; passende Glossarbegriffe
     stehen als Satz im Anweisungstext; der Vorgängerabschnitt steht als bereits beantworteter Gesprächszug
     davor, damit Namen, Anrede und Ton über die Abschnittsgrenze hinweg gleich bleiben. Mit `pronouns` kommt bei Englisch → Deutsch
-    ein Satz dazu, wenn der Text nur weibliche Pronomen hat (siehe pronouns.py).
+    ein Satz dazu, wenn der Text nur weibliche Pronomen hat (siehe pronouns.py); mit `address` („du“/„Sie“) einer zur Anrede (address.py).
     """
     glossary = glossary or {}
     history = ""
     if context:
-        history = (_gemma_user_turn(context[0], source_code, target_code, glossary, pronouns)
+        history = (_gemma_user_turn(context[0], source_code, target_code, glossary, pronouns, address)
                    + f"<start_of_turn>model\n{context[1].strip()}<end_of_turn>\n")
-    return history + _gemma_user_turn(text, source_code, target_code, glossary, pronouns) + "<start_of_turn>model\n"
+    return history + _gemma_user_turn(text, source_code, target_code, glossary, pronouns, address) + "<start_of_turn>model\n"
 
 
-def chat_system_prompt(template: str, source_code: str, target_code: str, glossary: dict[str, str]) -> str:
+def chat_system_prompt(template: str, source_code: str, target_code: str, glossary: dict[str, str],
+                       address: str = ADDRESS_AUTO) -> str:
     prompt = template.replace("{source}", language_name(source_code)).replace("{target}", language_name(target_code))
+    hint = address_hint(None, source_code, target_code, address)
+    if hint:
+        prompt += " " + hint.strip()
     if glossary:
         terms = "\n".join(f"- {term} = {translation}" for term, translation in sorted(glossary.items()))
         prompt += f"\n\nUse this glossary consistently:\n{terms}"

@@ -173,11 +173,11 @@ class TranslationPipeline(
         var completion = retryingOnConnectionErrors {
             if (cfg.isTranslateGemma) {
                 backend.complete(
-                    cfg.model, gemmaPrompt(text, cfg.langSource, cfg.langTarget, terms, context, cfg.checkPronouns),
+                    cfg.model, gemmaPrompt(text, cfg.langSource, cfg.langTarget, terms, context, cfg.checkPronouns, cfg.address),
                     maxTokens = MAX_OUTPUT_TOKENS, temperature = temperature, stop = GEMMA_STOP, onDelta = onDelta,
                 )
             } else {
-                val system = chatSystemPrompt(cfg.translationPrompt, cfg.langSource, cfg.langTarget, terms)
+                val system = chatSystemPrompt(cfg.translationPrompt, cfg.langSource, cfg.langTarget, terms, cfg.address)
                 backend.chat(
                     cfg.model, chatMessages(system, text, context),
                     maxTokens = MAX_OUTPUT_TOKENS, temperature = temperature, onDelta = onDelta,

@@ -49,6 +49,8 @@ data class Config(
     val useContext: Boolean = true,
     /** Englisch → Deutsch: „she“ nie als „er“ (Hinweis im Prompt, sonst Ersetzung). */
     val checkPronouns: Boolean = true,
+    /** Anrede im Deutschen: „auto“ (Modell entscheidet), „du“ oder „sie“ (Address.kt). */
+    val address: String = ADDRESS_AUTO,
     /** Originalsprache aus dem Dokument erkennen statt der gewählten zu vertrauen. */
     val detectLanguage: Boolean = true,
     val glossaryName: String = DEFAULT_GLOSSARY,
@@ -82,6 +84,7 @@ data class Config(
         maxChunkChars = maxChunkChars.coerceIn(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS),
         translationPrompt = translationPrompt.ifBlank { DEFAULT_PROMPT },
         glossaryName = glossaryName.trim().ifEmpty { DEFAULT_GLOSSARY },
+        address = normalizeAddress(address),
         backend = if (backend == BACKEND_DEVICE) BACKEND_DEVICE else BACKEND_LMSTUDIO,
         ocrLanguages = ocrLanguages.map { Languages.normalizeCode(it) }.filter { it.isNotEmpty() }.distinct(),
     )

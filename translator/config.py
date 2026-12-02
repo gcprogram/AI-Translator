@@ -7,6 +7,7 @@ import sys
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from .address import ADDRESS_AUTO, normalize_address
 from .languages import normalize_code
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,7 @@ class Config:
     use_context: bool = True  # Vorgängerabschnitt (Original + Übersetzung) als Kontext mitsenden
     detect_language: bool = True  # Originalsprache aus dem Text erkennen statt der gewählten zu vertrauen
     check_pronouns: bool = True  # Englisch → Deutsch: „she“ nie als „er“ (Hinweis im Prompt, sonst Ersetzung)
+    address: str = ADDRESS_AUTO  # Anrede im Deutschen: „auto“ (Modell entscheidet), „du“ oder „sie“ (address.py)
     glossary_path: str = ""  # leer = dictionary.txt im Programmordner
     ocr_languages: list[str] = field(default_factory=lambda: ["de", "en"])  # Texterkennung: diese Sprachen kommen infrage
     ocr_mixed: bool = False  # PDF Seite für Seite prüfen (Seiten mit und ohne Text); sonst ganzes Dokument Text oder Bild
@@ -96,6 +98,7 @@ class Config:
         self.stream = bool(self.stream)
         self.use_context = bool(self.use_context)
         self.check_pronouns = bool(self.check_pronouns)
+        self.address = normalize_address(self.address)
         self.detect_language = bool(self.detect_language)
         self.glossary_path = str(self.glossary_path or "").strip()
         if not isinstance(self.ocr_languages, list):
