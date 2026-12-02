@@ -61,6 +61,9 @@ class Config:
     detect_language: bool = True  # Originalsprache aus dem Text erkennen statt der gewählten zu vertrauen
     check_pronouns: bool = True  # Englisch → Deutsch: „she“ nie als „er“ (Hinweis im Prompt, sonst Ersetzung)
     glossary_path: str = ""  # leer = dictionary.txt im Programmordner
+    ocr_languages: list[str] = field(default_factory=lambda: ["de", "en"])  # Texterkennung: diese Sprachen kommen infrage
+    ocr_mixed: bool = False  # PDF Seite für Seite prüfen (Seiten mit und ohne Text); sonst ganzes Dokument Text oder Bild
+    ocr_keep_images: bool = True  # Abbildungen aus Scans ausschneiden (höchstens 100 dpi)
 
     @property
     def base_url(self) -> str:
@@ -95,6 +98,11 @@ class Config:
         self.check_pronouns = bool(self.check_pronouns)
         self.detect_language = bool(self.detect_language)
         self.glossary_path = str(self.glossary_path or "").strip()
+        if not isinstance(self.ocr_languages, list):
+            self.ocr_languages = ["de", "en"]
+        self.ocr_languages = [normalize_code(str(c)) for c in self.ocr_languages if str(c).strip()]
+        self.ocr_mixed = bool(self.ocr_mixed)
+        self.ocr_keep_images = bool(self.ocr_keep_images)
         if not isinstance(self.models, list):
             self.models = []
         if not str(self.translation_prompt).strip():

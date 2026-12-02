@@ -143,10 +143,36 @@ class GuiFlowTest(unittest.TestCase):
 
     def test_book_of_page_images_is_reported_instead_of_finishing_at_once(self):
         _epub(self.dir / "scan.epub", "".join('<p><img src="../images/a.png"/></p>' for _ in range(5)))
+        asked = []
+        self.app._ask = lambda question: asked.append(question) or False  # Texterkennung abgelehnt
         with self.assertRaises(ValueError) as ctx:
             self.app._load_and_translate(str(self.dir / "scan.epub"), self.config())
         self.assertIn("5 Bild", str(ctx.exception))
+        self.assertEqual(1, len(asked))
         self.assertFalse([e for e in self.events if e[0] in ("plan", "result")])
+
+    def test_book_of_page_images_is_recognized_when_the_user_agrees(self):
+        from unittest import mock
+
+        from translator import ocr
+        from translator.llm_client import Completion
+        from translator.pipeline import TranslationPipeline
+
+        _epub(self.dir / "scan.epub", "".join('<p><img src="../images/a.png"/></p>' for _ in range(5)))
+        self.app._ask = lambda question: True
+
+        class Client:
+            def complete(self, model, prompt, **kw):
+                return Completion("Sie wusste es nicht.", "stop")
+
+        self.app._make_pipeline = lambda config: TranslationPipeline(Client(), config)
+        recognized = ocr.OcrResult(SAMPLES["fr"], 5, "fr")
+        with mock.patch("translator.gui.ocr_options", return_value=ocr.OcrOptions(languages=["fr"])), \
+                mock.patch.object(ocr, "ocr_document", return_value=recognized) as run:
+            self.app._load_and_translate(str(self.dir / "scan.epub"), self.config())
+        run.assert_called_once()
+        self.assertIn(("language", "fr"), self.events)
+        self.assertTrue([e for e in self.events if e[0] == "result"])
 
     def test_french_book_with_english_selected_is_translated_as_french(self):
         from translator.llm_client import Completion

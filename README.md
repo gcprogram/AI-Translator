@@ -36,6 +36,21 @@ sieht sie nie) und kommen im Export als echte Bilder in DOCX, PDF und EPUB zurü
 SVG werden übersprungen). Neben „Abschnitt x/y“ steht die Restzeit-Schätzung. Kurze Verbindungsaussetzer werden automatisch wiederholt
 (3 s, 10 s, 30 s); nach Abbruch oder Fehler setzt „Fortsetzen“ beim ersten offenen Abschnitt fort (der angefangene wird neu übersetzt).
 
+## Texterkennung (OCR)
+
+Gescannte Bücher (PDF aus Bildseiten, EPUB/DOCX mit Seitenbildern, einzelne JPG/PNG oder ein Ordner voller JPG/PNG) werden mit
+Tesseract erkannt. Tesseract steckt schon in PyMuPDF; es fehlen nur die Sprachdateien (tessdata_best, je 4–15 MB: Deutsch, Englisch,
+Französisch, Spanisch, Japanisch, Chinesisch, Koreanisch). „Texterkennung (OCR)…“ lädt sie nach `tessdata/` und erkennt das Dokument;
+das Ergebnis lässt sich im Dialog korrigieren, als TXT/MD/DOCX/PDF/EPUB speichern („Bilder entfernen“ lässt die Abbildungen weg) oder
+direkt übersetzen. „Datei übersetzen…“ fragt bei einem Dokument ohne Text selbst nach der Texterkennung.
+
+Je Seite: Beleuchtung ausgleichen (schwarzer Scannerrand und Schatten werden weiß), Lage prüfen (auf dem Kopf liegende Seiten werden
+gedreht), erkennen, Abbildungen mit höchstens 100 dpi ausschneiden. Aus den Zeilen entsteht Fließtext mit Absätzen (Einzug, Abstand,
+kurze letzte Zeile), zusammengefügten Trennungen, Überschriften und Fußnoten; Seitenzahlen und Kopfzeilen fallen weg. Die Sprache wird
+an der ersten Seite bestimmt und danach allein benutzt (mehrere Sprachen zugleich verlieren die Umlaute). Ein Buch braucht rund
+5–20 s je Seite. Grenzen: Handyfotos mit gewölbten Zeilen werden schlecht erkannt, Buchstaben im tiefen Schatten am Bundsteg fehlen.
+Gemischte PDFs (Seiten mit und ohne Text) prüft das Programm Seite für Seite, wenn das unter Einstellungen → Texterkennung eingeschaltet ist.
+
 ## Aufbau
 
 | Modul | Aufgabe |
@@ -51,6 +66,9 @@ SVG werden übersprungen). Neben „Abschnitt x/y“ steht die Restzeit-Schätzu
 | `translator/exporters.py` | Export nach TXT, MD, DOCX, PDF, EPUB (Überschriften, Absätze, Kapitel, Bilder) |
 | `translator/gui.py` | Tkinter-GUI, Worker-Thread über Queue entkoppelt |
 | `translator/dialogs.py` | Glossar-Editor, Suchen/Ersetzen |
+| `translator/ocr.py` | Texterkennung: Sprachdateien, Seiten rendern, Lage, Abbildungen, Dokumentarten |
+| `translator/ocr_layout.py` | Erkannte Zeilen → Fließtext (Absätze, Spalten, Trennungen, Kopfzeilen, Fußnoten, Überschriften) |
+| `translator/ocr_dialog.py` | Dialoge „Texterkennung (OCR)…“ und „Umwandeln…“ |
 
 Tests: `python -m unittest discover -s tests` (benötigt `PYTHONPATH=.`).
 

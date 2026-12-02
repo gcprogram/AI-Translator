@@ -47,7 +47,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   (`-np 1 -c 8192`, nur 127.0.0.1) beim ersten Übersetzen; er bleibt bis zum Programmende. `llm_client.py` bleibt unverändert (OpenAI-kompatibel). Einstellungen:
   Auswahl „Lokal“/„Server“, Dialog „Modelle herunterladen…“ (`dialogs.ModelDialog`). `models/`, `engine/`, `llama-server.log` stehen in der `.gitignore`.
   **Noch nicht an einem echten Modell geprüft:** Download von Hugging Face/GitHub, Start von llama-server und eine echte Übersetzung (Tests: lokaler HTTP-Server, Stub-Prozess).
-- **MD/TXT umwandeln** (`translator/convert.py`, Knopf „MD/TXT umwandeln…“ am Desktop): eine gespeicherte Übersetzung (auch außerhalb bearbeitet) wird mit `read_document`
+- **Umwandeln** (`ocr_dialog.ConvertDialog`, Knopf „Umwandeln…“ am Desktop, früher „MD/TXT umwandeln…“; `translator/convert.py` bleibt für Tests): ein Dokument (MD/TXT, auch PDF/DOCX/EPUB; gespeicherte, außerhalb bearbeitete Übersetzung) wird mit `read_document`
   gelesen (Überschriften mit `#`, Windows-Kodierung/Zeilenenden werden erkannt) und über `save_document` als TXT/MD/DOCX/PDF/EPUB geschrieben. Bilder fehlen (MD enthält keine);
   für die App gibt es das noch nicht (dort nur Export aus der Sitzung).
 - **Prüfen und reparieren:** Knopf nur in der Android-App (Karte Translate in AI-Chat-MCP). Am Desktop läuft die Reparatur nur automatisch im Lauf (`repair`-Pfad in `pipeline.py`).
@@ -71,12 +71,33 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   wird die Sprache aus dem Text bestimmt (ohne Zusatzpaket: Schrift, bei lateinischer Schrift Funktionswörter aus 18 Sprachen, Stichprobe aus Anfang/Mitte/Ende); sie überstimmt die Auswahl
   und wird in die Auswahl übernommen. Unklar (zu kurz, gemischt, z. B. Norwegisch/Dänisch) → die gewählte Sprache bleibt. Ist das Original schon in der Zielsprache, stoppt der Lauf mit Hinweis.
   **Dokumente ohne Text** (EPUB/PDF nur aus Bildseiten, gescannt, Comic): `check_has_text` meldet das jetzt; vorher lief die Pipeline ohne Modellaufruf durch und meldete sofort „abgeschlossen“.
-  Eine Texterkennung (OCR) gibt es nicht. Nur an Beispielsätzen geprüft, nicht an echten Büchern.
+  Nur an Beispielsätzen geprüft, nicht an echten Büchern. Für Scans gibt es jetzt die Texterkennung (siehe **OCR**).
 - **EPUB-Aufbau** (`documents._epub_documents/_epub_tags`, Kotlin `readEpub` in App und Chat): Gelesen wird zuerst in Spine-Reihenfolge, **danach alle weiteren Textdateien aus dem Manifest**
   (Verzeichnisseiten wie `toc`/`nav`/`sommaire` ausgenommen). Grund: Manche Bücher führen im Spine nur das Titelblatt, die Kapitel (`contenu_1.html` …) stehen nur im Manifest; ein Lesen allein nach
   Spine ergab fast keinen Text. Textdatei = Medientyp `application/xhtml+xml`/`text/html` **oder** Endung `.html/.xhtml/.htm` (ebooklib erkennt sonst nur den ersten Typ). Kapitel ohne `<p>`/`<h*>`
   lesen aus Blatt-`<div>`s oder dem `<body>` (Leerzeile/`<br><br>` = Absatz); `<br>` im Absatz ist ein Leerzeichen; Python parst mit XML- und HTML-Parser und nimmt den mit mehr Text.
   Tests `tests/test_epub.py`, Kotlin `EpubStructureTest`; die Chat-App hat denselben Code, aber keinen eigenen Reader-Test. **Die auslösende französische Datei lag nicht vor**, die Ursache dort ist nicht bestätigt.
+- **OCR / Texterkennung** (Desktop: `translator/ocr.py`, `ocr_layout.py`, `ocr_dialog.py`; Tests `tests/test_ocr.py`, `test_gui_ocr.py`):
+  **Tesseract aus PyMuPDF** (in MuPDF eingebaut, `Pixmap.pdfocr_tobytes` → OCR-PDF → `get_text("dict")`), keine eigene Exe; nur Sprachdateien aus
+  **tessdata_best** (de, en, fr, es, ja, zh=chi_sim, ko; Katalog `ocr.LANGUAGES`) nach `tessdata/` (gitignored, neben der Exe). Gewählt wegen „gut“ für
+  de/en: best braucht ~4 s/Seite statt ~1,3 s (fast), Benutzer: Zeit egal. Je Seite: 300 dpi rendern, **Hintergrund ausgleichen** (numpy: Feldmaximum
+  0,16 Zoll, Nachbarfelder, Division; Felder dunkler als 110 = kein Papier → weiß: tilgt Scannerdeckel/Schatten, ohne das Rauschen zu Text machte),
+  **Lage** über den Anteil Funktionswörter (`langdetect._WORDS`; aufrecht ~0,25, Kopf ~0,02; unter 0,08 werden 180/90/270 bei 150 dpi probiert,
+  Startwert = Lage der Vorseite), **Sprache** an der ersten Seite mit ≥150 Buchstaben bestimmen und danach **nur diese** (mit „deu+eng“ wird ü zu ii),
+  **Abbildungen**: 36-dpi-Graubild, dunkler als 80 % der Papierhelligkeit (95. Perzentil), gute Textzeilen ausgeblendet, Flächen am Bildrand verworfen,
+  ≥0,4 Zoll/0,3 Quadratzoll/8 % Dichte, nah beieinander zusammengefasst, als JPEG mit **100 dpi** ausgeschnitten; Müllzeilen in Abbildungen fallen weg.
+  **Layout** (`ocr_layout.build_text`, reine Logik, für Kotlin gedacht): Störzeilen, Seitenzahlen (Rand 12 %), Kopfzeilen (≥3 Seiten gleich), Fußnoten
+  (unten, kleiner, abgesetzt → hinter den laufenden Absatz), Reihenfolge bei OCR-Seiten **von Tesseract übernommen** (`follow_order`: eigene Sortierung
+  vermischte gewölbte Zeilen), bei echten Textseiten eigene Spaltenerkennung (`order_lines`, senkrechte Lücke, Bänder), Absätze (Einzug 0,8 Zeilenhöhen,
+  Abstand 1,6 Zeilenabstände, kurze Zeile mit Satzende, zentrierter Text bleibt zusammen), Trennungen („golde-“+„nen“, „One-Night-“+„Stand“ behält „-“),
+  Absatz läuft über Seite/Spalte weiter, Überschriften (≥1,5× Zeilenhöhe, kurz, groß beginnend), Tabellenzellen „ | “.
+  Abläufe: Knopf „Texterkennung (OCR)…“ (Datei oder Bildordner, Sprachen laden, Ergebnis korrigierbar, „Speichern als…“, „Bilder entfernen“, „Übersetzen“);
+  „Datei übersetzen…“ fragt bei Dokumenten ohne Text (`check_has_text`) bzw. bei gemischten PDFs (Einstellung `ocr_mixed`, Standard aus = ganzes Dokument
+  Text oder Bild) nach und erkennt dann; JPG/PNG werden direkt erkannt. EPUB/DOCX: Bilder ≥700 px gelten als Seiten. Konfig: `ocr_languages`, `ocr_mixed`,
+  `ocr_keep_images`. **Geprüft** an `scantest1.pdf` (8 Seiten, Flachbettscan mit schwarzem Rand, Seiten 1–2 auf dem Kopf, 176 s, Text gut bis auf Buchstaben
+  im Schatten am Bundsteg) und `scantest2.pdf` (3 Seiten; Seite 3 ein Handyfoto mit gewölbten Zeilen: weitgehend Müll – Entzerrung fehlt). Beide Dateien sind
+  gitignored (Buchinhalt). **Android/AI-Chat-MCP: noch nicht gebaut** (geplant: Tesseract4Android, gleiche Layoutlogik in Kotlin). Später gewünscht:
+  durchsuchbares PDF als Exportformat.
 - **Überschriften**: `documents.py` macht sie zu Markdown (Formatvorlagen, PDF-Schriftgröße, Muster wie „Kapitel 1“/„CHAPTER ONE“/
   GROSSBUCHSTABEN); `chunking.restore_headings` setzt verlorene `#` nach der Übersetzung wieder ein; `exporters.py` erzeugt daraus
   DOCX-Überschriftenformate, PDF-Lesezeichen und EPUB-Kapitel mit Inhaltsverzeichnis. Die alten Abschnittsmarken im Textfeld gibt es nicht mehr.
@@ -113,7 +134,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 184 Tests, brauchen keinen LM-Studio-Server
+set PYTHONPATH=. && python -m unittest discover -s tests      # 214 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```

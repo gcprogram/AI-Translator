@@ -21,3 +21,5 @@ dist/
 models/
 engine/
 llama-server.log
+tessdata/
+scantest*.pdf

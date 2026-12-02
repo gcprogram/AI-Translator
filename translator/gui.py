@@ -11,7 +11,6 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .chunking import Chunk, split_into_chunks
-from .convert import convert_file
 from .config import APP_DIR, BACKEND_LOCAL, BACKEND_SERVER, Config, normalize_server_url
 from .documents import SUPPORTED_EXTENSIONS, read_document
 from .dialogs import FindReplaceDialog, GlossaryDialog, ModelDialog
@@ -21,6 +20,8 @@ from .exporters import SAVE_FILETYPES, save_document
 from .glossary import format_glossary, parse_glossary
 from .images import ImageCollector
 from .langdetect import check_has_text, resolve_source
+from . import ocr
+from .ocr_dialog import ConvertDialog, OcrDialog, ocr_options
 from .languages import DISPLAY_LIST, code_from_display, display_name
 from .llm_client import LLMClient
 from .pipeline import CONNECTION_RETRY_DELAYS, Cancelled, ChunkResult, TranslationPipeline, build_context
@@ -73,8 +74,11 @@ class TranslatorApp:
     # --- Aufbau ------------------------------------------------------------------------------
 
     def _build_toolbar(self) -> None:
-        bar = ttk.Frame(self.root)
-        bar.grid(row=0, column=0, sticky="we", padx=10, pady=8)
+        # zwei Zeilen: in einer passten die Knöpfe nicht mehr ins Fenster (rechts verschwanden sie)
+        toolbar = ttk.Frame(self.root)
+        toolbar.grid(row=0, column=0, sticky="we", padx=10, pady=(8, 4))
+        bar = ttk.Frame(toolbar)
+        bar.pack(fill=tk.X)
         self.open_btn = ttk.Button(bar, text="Datei übersetzen…", command=self.open_file)
         self.open_btn.pack(side=tk.LEFT)
         self.cancel_btn = ttk.Button(bar, text="Abbrechen", command=self.cancel.set, state=tk.DISABLED)
@@ -84,16 +88,20 @@ class TranslatorApp:
         self.load_session_btn = ttk.Button(bar, text="Sitzung laden…", command=self.load_session)
         self.load_session_btn.pack(side=tk.LEFT, padx=4)
         ttk.Button(bar, text="Sitzung speichern…", command=self.save_session).pack(side=tk.LEFT)
+        ttk.Button(bar, text="Ergebnis speichern…", command=self.save_result).pack(side=tk.LEFT, padx=4)
+        self.ocr_btn = ttk.Button(bar, text="Texterkennung (OCR)…", command=self.open_ocr)
+        self.ocr_btn.pack(side=tk.LEFT)
+        ttk.Button(bar, text="Umwandeln…", command=self.convert).pack(side=tk.LEFT, padx=4)
 
-        self.source_combo = self._lang_combo(bar, self.config.lang_source)
-        ttk.Label(bar, text="→").pack(side=tk.LEFT)
-        self.target_combo = self._lang_combo(bar, self.config.lang_target)
-
-        ttk.Button(bar, text="Einstellungen", command=self.open_settings).pack(side=tk.RIGHT)
-        ttk.Button(bar, text="Glossar…", command=self.open_glossary).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(bar, text="Suchen/Ersetzen…", command=self.open_find).pack(side=tk.RIGHT)
-        ttk.Button(bar, text="Ergebnis speichern…", command=self.save_result).pack(side=tk.RIGHT, padx=4)
-        ttk.Button(bar, text="MD/TXT umwandeln…", command=self.convert).pack(side=tk.RIGHT)
+        tools = ttk.Frame(toolbar)
+        tools.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(tools, text="Sprachen:").pack(side=tk.LEFT)
+        self.source_combo = self._lang_combo(tools, self.config.lang_source)
+        ttk.Label(tools, text="→").pack(side=tk.LEFT)
+        self.target_combo = self._lang_combo(tools, self.config.lang_target)
+        ttk.Button(tools, text="Einstellungen", command=self.open_settings).pack(side=tk.RIGHT)
+        ttk.Button(tools, text="Glossar…", command=self.open_glossary).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(tools, text="Suchen/Ersetzen…", command=self.open_find).pack(side=tk.RIGHT)
 
     def _lang_combo(self, parent, code: str) -> ttk.Combobox:
         combo = ttk.Combobox(parent, values=DISPLAY_LIST, state="readonly", width=18)
@@ -150,9 +158,21 @@ class TranslatorApp:
         self.config.save()
 
     def open_file(self) -> None:
-        patterns = " ".join(f"*{ext}" for ext in SUPPORTED_EXTENSIONS)
-        path = filedialog.askopenfilename(filetypes=[("Dokumente", patterns)])
+        patterns = " ".join(f"*{ext}" for ext in SUPPORTED_EXTENSIONS + ocr.IMAGE_EXTENSIONS)
+        path = filedialog.askopenfilename(filetypes=[("Dokumente und Scans", patterns)])
         if not path:
+            return
+        self._start_translation(path=path)
+
+    def translate_text(self, text: str, images: ImageCollector, language: str | None) -> None:
+        """Text aus der Texterkennung übersetzen (Knopf „Übersetzen“ im OCR-Dialog)."""
+        if language and language != self.config.lang_source:
+            self._on_language(language)
+        self._start_translation(text=text, images=images)
+
+    def _start_translation(self, path: str | None = None, text: str | None = None, images: ImageCollector | None = None) -> None:
+        if self.worker is not None and self.worker.is_alive():
+            messagebox.showwarning("Läuft noch", "Es läuft gerade eine Übersetzung.")
             return
         if not self.config.active_model:
             messagebox.showwarning("Kein Modell", "Bitte zuerst in den Einstellungen ein Modell wählen.")
@@ -162,13 +182,16 @@ class TranslatorApp:
             return
         self.cancel.clear()
         self._clear_results()
-        self.images = ImageCollector()
+        self.images = images or ImageCollector()
         self.pending, self.total, self.glossary, self.last_result = [], 0, {}, None
         self.progress.configure(value=0)
         self._set_running(True)
         config = self.run_config = dataclasses.replace(self.config)  # Schnappschuss für den Worker
-        self.worker = threading.Thread(target=self._guarded, args=(self._load_and_translate, path, config), daemon=True)
+        self.worker = threading.Thread(target=self._guarded, args=(self._load_and_translate, path, config, text), daemon=True)
         self.worker.start()
+
+    def open_ocr(self) -> None:
+        OcrDialog(self.root, self.config, on_translate=self.translate_text)
 
     def resume(self) -> None:
         """Übersetzung nach Abbruch oder Fehler mit den noch offenen Abschnitten fortsetzen."""
@@ -193,6 +216,7 @@ class TranslatorApp:
 
     def _set_running(self, running: bool) -> None:
         self.open_btn.configure(state=tk.DISABLED if running else tk.NORMAL)
+        self.ocr_btn.configure(state=tk.DISABLED if running else tk.NORMAL)
         self.load_session_btn.configure(state=tk.DISABLED if running else tk.NORMAL)
         self.cancel_btn.configure(state=tk.NORMAL if running else tk.DISABLED)
         self.resume_btn.configure(state=tk.NORMAL if self.pending and not running else tk.DISABLED)
@@ -312,22 +336,8 @@ class TranslatorApp:
             messagebox.showwarning("Kein Modell", "Zum Fortsetzen bitte in den Einstellungen ein Modell wählen.")
 
     def convert(self) -> None:
-        """Eine gespeicherte Übersetzung (MD/TXT, z. B. in einem Editor überarbeitet) in ein anderes Format umwandeln."""
-        source = filedialog.askopenfilename(title="Gespeicherte Übersetzung wählen", filetypes=[("Markdown/Text", "*.md *.txt"), ("Alle Dateien", "*.*")])
-        if not source:
-            return
-        target = filedialog.asksaveasfilename(title="Speichern als", defaultextension=".docx", filetypes=SAVE_FILETYPES,
-                                              initialfile=Path(source).stem)
-        if not target:
-            return
-        try:
-            failed = convert_file(source, target, self.config.lang_target)
-        except Exception as exc:
-            log.exception("Umwandeln fehlgeschlagen")
-            messagebox.showerror("Fehler", f"Umwandeln fehlgeschlagen: {exc}")
-        else:
-            note = f"\n\n{len(failed)} Bild(er) waren nicht zu finden oder zu laden und fehlen." if failed else ""
-            messagebox.showinfo("Gespeichert", target + note)
+        """Ein Dokument (z. B. eine gespeicherte, im Editor überarbeitete Übersetzung) in ein anderes Format umwandeln."""
+        ConvertDialog(self.root, self.config.lang_target)
 
     # --- Abschnitte in den Textfeldern -------------------------------------------------------
 
@@ -417,10 +427,10 @@ class TranslatorApp:
         url = self.local.ensure(exe, path, self.cancel, on_status=lambda text: self._emit("status", text))
         return dataclasses.replace(config, server_url=url, model=config.local_model, api_key="")
 
-    def _load_and_translate(self, path: str, config: Config) -> None:
+    def _load_and_translate(self, path: str | None, config: Config, text: str | None = None) -> None:
         config = self._prepare(config)
-        self._emit("status", "Extrahiere Text (verlinkte Bilder werden geladen)…")
-        text = read_document(path, self.images)
+        if text is None:
+            text = self._read_with_ocr(path, config)
         if not text:
             raise ValueError("Die Datei konnte nicht gelesen werden oder ist leer.")
         check_has_text(text)
@@ -436,6 +446,48 @@ class TranslatorApp:
         glossary = pipeline.build_glossary(chunks, review=None if config.is_translategemma else self._review_glossary)
         self._emit("status", f"Glossar: {len(glossary)} Begriffe")
         self._translate_pending(pipeline, config, chunks, glossary, len(chunks), None)
+
+    def _read_with_ocr(self, path: str, config: Config) -> str:
+        """Dokument lesen; gescannte Seiten (nach Rückfrage) mit Texterkennung. Bilder werden direkt erkannt."""
+        ext = Path(path).suffix.lower()
+        if ext in ocr.IMAGE_EXTENSIONS:
+            return self._run_ocr(path, config)
+        if ext == ".pdf" and config.ocr_mixed:
+            empty = ocr.pdf_needs_ocr(path, mixed=True)
+            if empty and self._ask(f"{empty} Seite(n) des PDFs enthalten keinen Text (gescannt?). Mit Texterkennung lesen?"):
+                return self._run_ocr(path, config)
+        self._emit("status", "Extrahiere Text (verlinkte Bilder werden geladen)…")
+        text = read_document(path, self.images)
+        if ext in ocr.OCR_EXTENSIONS:
+            try:
+                check_has_text(text)
+            except ValueError:
+                if self._ask("Das Dokument enthält keinen lesbaren Text, vermutlich gescannte Seiten. Texterkennung (OCR) starten?"):
+                    return self._run_ocr(path, config)
+                raise
+        return text
+
+    def _run_ocr(self, path: str, config: Config) -> str:
+        options = ocr_options(config)
+        if not options.languages:
+            raise ValueError("Für die Texterkennung fehlt eine Sprachdatei: Knopf „Texterkennung (OCR)…“ → „Fehlende Sprachen laden“.")
+        self.images = ImageCollector()  # Seitenbilder des Scans sollen nicht mitgespeichert werden, nur ausgeschnittene Abbildungen
+        try:
+            result = ocr.ocr_document(path, self.images, options, cancel=self.cancel,
+                                      on_progress=lambda done, total, text: self._emit("ocr_progress", done, total, text))
+        except ocr.OcrCancelled:
+            raise Cancelled() from None
+        except ocr.OcrError as exc:
+            raise ValueError(str(exc)) from exc
+        if result.language and result.language != config.lang_source:
+            self._emit("language", result.language)
+        return result.text
+
+    def _ask(self, question: str) -> bool:
+        """Ja/Nein-Frage aus dem Worker; blockiert, bis der Benutzer geantwortet hat."""
+        reply: queue.Queue = queue.Queue()
+        self._emit("ask", question, reply)
+        return reply.get()
 
     def _translate_pending(self, pipeline: TranslationPipeline, config: Config, chunks: list[Chunk],
                            glossary: dict[str, str], total: int, context) -> None:
@@ -466,6 +518,14 @@ class TranslatorApp:
 
     def _on_status(self, text: str) -> None:
         self.status.set(text)
+
+    def _on_ask(self, question: str, reply: queue.Queue) -> None:
+        reply.put(messagebox.askyesno("Texterkennung", question))
+
+    def _on_ocr_progress(self, done: int, total: int, text: str) -> None:
+        self.status.set(f"Texterkennung: {text}")
+        if total:
+            self.progress.configure(value=done * 100 / total)
 
     def _on_language(self, code: str) -> None:
         """Die Originalsprache wurde aus dem Dokument erkannt: Auswahl und Einstellungen übernehmen sie."""
@@ -691,13 +751,16 @@ class TranslatorApp:
         detect = ttk.Checkbutton(common, text="Originalsprache aus dem Dokument erkennen (überstimmt die Auswahl)", variable=detect_language)
         check_pronouns = tk.BooleanVar(value=cfg.check_pronouns)
         pronouns = ttk.Checkbutton(common, text="Englisch → Deutsch: „she“ nie als „er“ (Hinweis, sonst Ersetzung)", variable=check_pronouns)
+        ocr_mixed = tk.BooleanVar(value=cfg.ocr_mixed)
+        mixed = ttk.Checkbutton(common, text="Gemischte PDFs Seite für Seite prüfen (sonst gilt: ganzes Dokument Text oder Bild)", variable=ocr_mixed)
         prompt = tk.Text(common, height=5, width=48, wrap=tk.WORD); prompt.insert("1.0", cfg.translation_prompt)
         row(common, "Teilstücklänge (Zeichen):", 0, chunk)
         row(common, "Kontext:", 1, context)
         row(common, "Anzeige:", 2, stream_box)
         row(common, "Pronomen:", 3, pronouns)
         row(common, "Sprache:", 4, detect)
-        row(common, "Prompt (nicht TranslateGemma):", 5, prompt)
+        row(common, "Texterkennung:", 5, mixed)
+        row(common, "Prompt (nicht TranslateGemma):", 6, prompt)
 
         def load_models() -> None:
             client = LLMClient(normalize_server_url(url.get()), key.get())
@@ -725,6 +788,7 @@ class TranslatorApp:
             cfg.model, cfg.max_chunk_chars = model.get().strip(), chars
             cfg.stream, cfg.use_context, cfg.check_pronouns = stream.get(), use_context.get(), check_pronouns.get()
             cfg.detect_language = detect_language.get()
+            cfg.ocr_mixed = ocr_mixed.get()
             cfg.translation_prompt = prompt.get("1.0", tk.END).strip()
             cfg.save()
             win.destroy()

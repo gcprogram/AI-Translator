@@ -5,3 +5,4 @@ ebooklib
 beautifulsoup4
 lxml
 fpdf2
+numpy

@@ -124,7 +124,7 @@ def check_has_text(text: str) -> None:
     images = len(image_ids(text))
     if images:
         raise ValueError(f"Das Dokument enthält keinen lesbaren Text, nur {images} Bild(er): vermutlich gescannte Seiten oder ein Bilderbuch. "
-                         "Dafür wäre eine Texterkennung (OCR) nötig; die gibt es noch nicht.")
+                         "Dafür ist eine Texterkennung (OCR) nötig: Knopf „Texterkennung (OCR)…“.")
     raise ValueError("Das Dokument enthält keinen lesbaren Text.")
 
 
