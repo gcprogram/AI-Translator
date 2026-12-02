@@ -102,6 +102,48 @@ class OcrDeviceTest {
         assertTrue(result.text.length > 500)
     }
 
+    /** Bild um [angle] Grad gedreht auf weißem Grund (wie ein quer oder schief aufgenommenes Foto). */
+    private fun turned(bitmap: Bitmap, angle: Double): Bitmap {
+        val (matrix, w, h) = app.aitranslator.ocr.rotationMatrix(bitmap.width.toDouble(), bitmap.height.toDouble(), angle)
+        val out = Bitmap.createBitmap(w.toInt(), h.toInt(), Bitmap.Config.ARGB_8888)
+        out.eraseColor(Color.WHITE)
+        Canvas(out).drawBitmap(bitmap, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
+    }
+
+    @Test
+    fun sidewaysAndSlantedPhotosAreTurnedUpright() {
+        val dir = dataDir()
+        assumeTrue("deu.traineddata fehlt auf dem Gerät", dir != null)
+        for (angle in listOf(90.0, 266.0, 6.0)) {
+            val page = OcrEngine(dir!!, listOf("de"), null, keepImages = false).use { it.recognize(ImagePageSource(png(turned(scan(), angle)))) }
+            val text = OcrLayout.buildText(listOf(page))
+            assertTrue("Drehung $angle: $text", "seine Schwester" in text)
+            assertTrue("Drehung $angle: $text", "Er hatte viele Pläne gehabt" in text)
+        }
+    }
+
+    /** Optional: echte Fotos (JPG) im Ordner /data/local/tmp/photos (nicht im Repo); Ergebnis im Logcat (Tag OcrDeviceTest). */
+    @Test
+    fun recognizesRealPhotosIfPresent() {
+        val dir = dataDir()
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun shell(command: String): ByteArray =
+            android.os.ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(command)).use { it.readBytes() }
+        val names = String(shell("ls /data/local/tmp/photos")).lines().map { it.trim() }.filter { it.endsWith(".jpg", true) }
+        assumeTrue("keine Fotos abgelegt", dir != null && names.isNotEmpty())
+        val started = System.nanoTime()
+        val images = ImageCollector()
+        val sorted = OcrDocuments.naturalOrder(names)
+        val result = OcrEngine(dir!!, listOf("de"), images).use { engine ->
+            OcrDocuments.recognizeImages(sorted, { i -> shell("cat /data/local/tmp/photos/${sorted[i]}") }, engine)
+        }
+        val seconds = (System.nanoTime() - started) / 1e9
+        android.util.Log.i("OcrDeviceTest", "Fotos ${result.pages}, ${"%.0f".format(seconds)} s, Abbildungen ${images.images.size}")
+        result.text.chunked(3000).forEach { android.util.Log.i("OcrDeviceTest", it) }
+        assertTrue(result.text.length > 500)
+    }
+
     @Test
     fun recognizesAScannedPdfWithAnUpsideDownPage() {
         val dir = dataDir()

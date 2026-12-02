@@ -124,10 +124,58 @@ object OcrImage {
         return regions.sortedWith(compareBy({ it[1] }, { it[0] })).map { Box(it[0], it[1], it[2], it[3]) }
     }
 
-    private data class Component(val x0: Int, val y0: Int, val x1: Int, val y1: Int, val count: Int)
+    internal data class Component(val x0: Int, val y0: Int, val x1: Int, val y1: Int, val count: Int)
+
+    const val MIN_SKEW_POINTS = 20
+
+    /**
+     * Winkel der Textzeilen (Grad, −90…90; 0 = waagrecht, 90 = senkrecht) aus einem ausgeglichenen Graubild ([gray], [dpi]).
+     * Gemessen an den Mittelpunkten buchstabengroßer Flecken: entlang der richtigen Richtung fallen die Mittelpunkte einer Zeile in
+     * dasselbe Fach (Projektionsprofil, Summe der Quadrate). Ränder, Schatten und Abbildungen stören so kaum. null ohne genug Text.
+     * Drehen um −Winkel legt die Zeilen waagrecht (auf dem Kopf oder nicht). Gegenstück zu `estimate_skew` in translator/ocr.py.
+     */
+    fun estimateSkew(gray: ByteArray, width: Int, height: Int, dpi: Double): Double? {
+        val dark = ByteArray(width * height)
+        for (i in gray.indices) if ((gray[i].toInt() and 0xFF) < 128) dark[i] = 1
+        val comps = components(dark, width, height).filter { it.count >= 3 }
+        val limit = 0.4 * dpi
+        val heights = comps.filter { c ->
+            val h = c.y1 - c.y0 + 1
+            val w = c.x1 - c.x0 + 1
+            h in 2..limit.toInt() && w in 2..limit.toInt()
+        }.map { it.y1 - it.y0 + 1 }.sorted()
+        if (heights.size < MIN_SKEW_POINTS) return null
+        val mh = heights[heights.size / 2].toDouble()
+        val xs = ArrayList<Double>()
+        val ys = ArrayList<Double>()
+        for (c in comps) {
+            val h = c.y1 - c.y0 + 1
+            val w = c.x1 - c.x0 + 1
+            if (h >= 0.5 * mh && h <= 2 * mh && w >= 0.3 * mh && w <= 3 * mh) {
+                xs += (c.x0 + c.x1) / 2.0
+                ys += (c.y0 + c.y1) / 2.0
+            }
+        }
+        if (xs.size < MIN_SKEW_POINTS) return null
+        val step = max(1.0, mh / 2)
+        fun score(angle: Double): Long {
+            val r = Math.toRadians(angle)
+            val c = Math.cos(r)
+            val s = Math.sin(r)
+            val bins = HashMap<Int, Int>()
+            for (i in xs.indices) {
+                val k = Math.floor((ys[i] * c - xs[i] * s) / step).toInt()
+                bins[k] = (bins[k] ?: 0) + 1
+            }
+            return bins.values.sumOf { it.toLong() * it }
+        }
+        val coarse = (0 until 180 step 3).maxBy { score(it.toDouble()) }.toDouble()
+        val fine = (-12..12).map { coarse + it / 4.0 }.maxBy { score(it) }
+        return ((fine + 90) % 180 + 180) % 180 - 90
+    }
 
     /** Zusammenhängende dunkle Flächen über Lauflängen; Lücken bis 2 Punkte gelten als verbunden. */
-    private fun components(dark: ByteArray, width: Int, height: Int): List<Component> {
+    internal fun components(dark: ByteArray, width: Int, height: Int): List<Component> {
         val parent = ArrayList<Int>()
         val boxes = ArrayList<IntArray>() // x0, y0, x1, y1, Anzahl
         fun find(i: Int): Int {

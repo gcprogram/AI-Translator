@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import app.aitranslator.core.ImageCollector
@@ -34,7 +35,23 @@ interface PageSource {
     /** Breite und Höhe der ungedrehten Seite in Punkten. */
     val widthPt: Double
     val heightPt: Double
-    fun render(dpi: Int, rotation: Int): Bitmap
+
+    /** Seite mit [dpi] rendern und um [rotation] Grad (im Uhrzeigersinn, beliebiger Winkel) drehen; Ecken werden weiß. */
+    fun render(dpi: Int, rotation: Double): Bitmap
+}
+
+/**
+ * Abbildung für eine Drehung um [rotation] Grad (im Uhrzeigersinn) samt Verschiebung, damit das umschließende Rechteck bei 0,0
+ * beginnt; dazu dessen Breite und Höhe. Gilt für Pixel wie für Punkte (die Drehung hängt nicht vom Maßstab ab).
+ */
+fun rotationMatrix(width: Double, height: Double, rotation: Double): Triple<Matrix, Double, Double> {
+    val m = Matrix().apply { postRotate(rotation.toFloat()) }
+    val corners = floatArrayOf(0f, 0f, width.toFloat(), 0f, 0f, height.toFloat(), width.toFloat(), height.toFloat())
+    m.mapPoints(corners)
+    val xs = corners.filterIndexed { i, _ -> i % 2 == 0 }
+    val ys = corners.filterIndexed { i, _ -> i % 2 == 1 }
+    m.postTranslate(-xs.min(), -ys.min())
+    return Triple(m, (xs.max() - xs.min()).toDouble(), (ys.max() - ys.min()).toDouble())
 }
 
 /** PDF-Seite über Androids eingebauten [PdfRenderer] (weißer Hintergrund, sonst wäre er durchsichtig). */
@@ -46,7 +63,7 @@ class PdfPageSource(private val renderer: PdfRenderer, private val index: Int) :
         renderer.openPage(index).use { widthPt = it.width.toDouble(); heightPt = it.height.toDouble() }
     }
 
-    override fun render(dpi: Int, rotation: Int): Bitmap {
+    override fun render(dpi: Int, rotation: Double): Bitmap {
         val scale = dpi / 72f
         val bitmap = Bitmap.createBitmap(max(1, (widthPt * scale).roundToInt()), max(1, (heightPt * scale).roundToInt()), Bitmap.Config.ARGB_8888)
         bitmap.eraseColor(Color.WHITE)
@@ -75,7 +92,7 @@ class ImagePageSource(private val bytes: ByteArray) : PageSource {
     override val widthPt: Double get() = pixelWidth * 72 / pixelsPerInch
     override val heightPt: Double get() = pixelHeight * 72 / pixelsPerInch
 
-    override fun render(dpi: Int, rotation: Int): Bitmap {
+    override fun render(dpi: Int, rotation: Double): Bitmap {
         val scale = dpi / pixelsPerInch
         val options = BitmapFactory.Options()
         var sample = 1
@@ -103,11 +120,14 @@ private fun flattenAlpha(bitmap: Bitmap): Bitmap {
     return out
 }
 
-private fun rotate(bitmap: Bitmap, rotation: Int): Bitmap {
-    if (rotation % 360 == 0) return bitmap
-    val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
-    if (rotated !== bitmap) bitmap.recycle()
-    return rotated
+private fun rotate(bitmap: Bitmap, rotation: Double): Bitmap {
+    if (rotation % 360.0 == 0.0) return bitmap
+    val (matrix, w, h) = rotationMatrix(bitmap.width.toDouble(), bitmap.height.toDouble(), rotation)
+    val out = Bitmap.createBitmap(max(1, w.roundToInt()), max(1, h.roundToInt()), Bitmap.Config.ARGB_8888)
+    out.eraseColor(Color.WHITE) // sonst wären die Ecken schiefer Seiten durchsichtig, also schwarz für die Erkennung
+    Canvas(out).drawBitmap(bitmap, matrix, Paint(Paint.FILTER_BITMAP_FLAG))
+    bitmap.recycle()
+    return out
 }
 
 /** Graustufen (1 Byte je Punkt) eines Bitmaps. */
@@ -143,8 +163,11 @@ class OcrEngine(
     private val codes: List<String> = languages.filter { code ->
         OcrLanguages.byCode(code)?.let { File(dataDir, "tessdata/${it.fileName}").isFile } == true
     }
-    var rotation = 0
+    /** Drehung der letzten Seite (Grad, im Uhrzeigersinn). */
+    var rotation = 0.0
         private set
+    /** Die letzte Seite lag auf dem Kopf (gegenüber der gemessenen Zeilenlage). */
+    private var flipped = false
     var detected: String? = null
         private set
     private var lang: String
@@ -180,7 +203,7 @@ class OcrEngine(
     }
 
     /** Erkannte Zeilen in Punkten der gedrehten Seite, in der Lesereihenfolge von Tesseract. */
-    private fun ocrLines(source: PageSource, rotation: Int, dpi: Int): List<OcrLine> {
+    private fun ocrLines(source: PageSource, rotation: Double, dpi: Int): List<OcrLine> {
         val bitmap = source.render(dpi, rotation)
         val w = bitmap.width
         val h = bitmap.height
@@ -228,18 +251,43 @@ class OcrEngine(
         return true
     }
 
+    /** Drehung, die die Zeilen waagrecht legt (auf dem Kopf oder nicht), gemessen an einem kleinen Bild; null ohne genug Text. */
+    private fun measure(source: PageSource): Double? {
+        val bitmap = source.render(SKEW_DPI, 0.0)
+        val w = bitmap.width
+        val h = bitmap.height
+        val gray = OcrImage.normalizeBackground(grayOf(bitmap), w, h, SKEW_DPI)
+        bitmap.recycle()
+        val phi = OcrImage.estimateSkew(gray, w, h, SKEW_DPI.toDouble()) ?: return null
+        return if (Math.abs(phi) < MIN_SKEW) 0.0 else -phi
+    }
+
+    private fun norm(angle: Double) = ((angle % 360) + 360) % 360
+
+    /**
+     * Text und Abbildungen einer Seite. Lage und Schräglage werden vorher gemessen (Handyfotos liegen oft quer oder schief, die
+     * Kamera merkt das bei Aufnahmen senkrecht nach unten nicht); ob die Seite auf dem Kopf steht, entscheidet die Erkennung.
+     */
     fun recognize(source: PageSource): OcrPage {
         checkCancel()
-        var rot = rotation
+        val measured = measure(source)
+        val candidates = if (measured == null) {
+            listOf(rotation) + listOf(0.0, 180.0, 90.0, 270.0).filter { it != rotation }
+        } else {
+            val upright = norm(measured)
+            val turned = norm(measured + 180)
+            (if (flipped) listOf(turned, upright) else listOf(upright, turned)) + listOf(norm(measured + 90), norm(measured - 90))
+        }
+        var rot = candidates[0]
         var lines = ocrLines(source, rot, dpi)
         if (score(lines) < OcrImage.MIN_ORIENTATION) {
             var best = rot
             var bestScore = score(lines)
-            for (other in listOf(0, 180, 90, 270)) {
-                if (other == rot) continue
+            for (other in candidates.drop(1)) {
                 checkCancel()
                 val s = score(ocrLines(source, other, PROBE_DPI))
                 if (s > bestScore + 0.03) { best = other; bestScore = s }
+                if (bestScore >= OcrImage.MIN_ORIENTATION) break
             }
             if (best != rot) {
                 rot = best
@@ -247,8 +295,10 @@ class OcrEngine(
             }
         }
         rotation = rot
+        if (measured != null) flipped = Math.abs(norm(rot - measured) - 180) < 1
         if (decideLanguage(lines)) lines = ocrLines(source, rot, dpi)
-        val (width, height) = if (rot % 180 == 0) source.widthPt to source.heightPt else source.heightPt to source.widthPt
+        markCut(source, rot, lines)
+        val (_, width, height) = rotationMatrix(source.widthPt, source.heightPt, rot)
         val figures = if (keepImages && images != null) figures(source, rot, lines) else emptyList()
         if (figures.isNotEmpty()) {
             lines = lines.filter { ln -> OcrLayout.isGoodLine(ln.text) || figures.none { f -> inside(ln, f) } }
@@ -256,12 +306,27 @@ class OcrEngine(
         return OcrPage((lines + figures).toMutableList(), width, height, ordered = true)
     }
 
+    /** Zeilen, die am Rand des Originalbildes enden (links oder rechts), als abgeschnitten markieren. */
+    private fun markCut(source: PageSource, rotation: Double, lines: List<OcrLine>) {
+        val inverse = Matrix().also { rotationMatrix(source.widthPt, source.heightPt, rotation).first.invert(it) }
+        val tolerance = EDGE_SHARE * minOf(source.widthPt, source.heightPt)
+        for (ln in lines) {
+            val ends = floatArrayOf(ln.x0.toFloat(), ln.cy.toFloat(), ln.x1.toFloat(), ln.cy.toFloat())
+            inverse.mapPoints(ends)
+            ln.cut = (0 until 2).any { i ->
+                val x = ends[2 * i].toDouble()
+                val y = ends[2 * i + 1].toDouble()
+                minOf(minOf(x, source.widthPt - x), minOf(y, source.heightPt - y)) < tolerance
+            }
+        }
+    }
+
     private fun inside(line: OcrLine, figure: OcrLine): Boolean {
         val cx = (line.x0 + line.x1) / 2
         return cx in figure.x0..figure.x1 && line.cy in figure.y0..figure.y1
     }
 
-    private fun figures(source: PageSource, rotation: Int, lines: List<OcrLine>): List<OcrLine> {
+    private fun figures(source: PageSource, rotation: Double, lines: List<OcrLine>): List<OcrLine> {
         val collector = images ?: return emptyList()
         val mask = source.render(MASK_DPI, rotation)
         val gray = grayOf(mask)
@@ -301,6 +366,9 @@ class OcrEngine(
         const val IMAGE_DPI = 100
         const val MASK_DPI = 36
         const val MIN_DETECT_LETTERS = 150
+        const val SKEW_DPI = 100
+        const val MIN_SKEW = 0.4
+        const val EDGE_SHARE = 0.015
     }
 }
 

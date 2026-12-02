@@ -16,6 +16,8 @@ class OcrLine(
     var x0: Double, var y0: Double, var x1: Double, var y1: Double,
     var text: String = "",
     val image: Int? = null,
+    /** Endet am Rand des Originalbildes (abgeschnitten, meist die Nachbarseite auf einem Foto). */
+    var cut: Boolean = false,
 ) {
     var group = 0
     var left = 0.0
@@ -108,6 +110,30 @@ object OcrLayout {
             kept += ln
         }
         return kept
+    }
+
+    /**
+     * Spalten aus abgeschnittenen Zeilen fallen weg: Fotos zeigen oft einen Streifen der Nachbarseite, deren Zeilen am Bildrand
+     * enden. Die Spalte mit dem meisten Text bleibt immer (auch wenn sie knapp fotografiert wurde).
+     */
+    fun removeCutColumns(lines: List<OcrLine>): MutableList<OcrLine> {
+        val text = lines.filter { it.image == null }
+        if (text.none { it.cut }) return lines.toMutableList()
+        val parent = IntArray(text.size) { it }
+        fun find(i: Int): Int {
+            var n = i
+            while (parent[n] != n) { parent[n] = parent[parent[n]]; n = parent[n] }
+            return n
+        }
+        for (i in text.indices) for (j in i + 1 until text.size) {
+            val a = text[i]
+            val b = text[j]
+            if (min(a.x1, b.x1) - max(a.x0, b.x0) > 0.3 * min(a.x1 - a.x0, b.x1 - b.x0)) parent[find(j)] = find(i)
+        }
+        val columns = text.indices.groupBy { find(it) }.values.map { ids -> ids.map { text[it] } }
+        val main = columns.maxBy { col -> col.sumOf { letters(it.text) } }
+        val dropped = columns.filter { it !== main && it.count { ln -> ln.cut } * 2 >= it.size }.flatten().toSet()
+        return lines.filterNot { it in dropped }.toMutableList()
     }
 
     fun removePageNumbers(page: OcrPage) {
@@ -363,7 +389,7 @@ object OcrLayout {
     /** Seiten zu Markdown-Fließtext; Abbildungen als `[[Bild n]]`. */
     fun buildText(pages: List<OcrPage>): String {
         for (page in pages) {
-            page.lines = removeNoise(page.lines)
+            page.lines = removeNoise(removeCutColumns(page.lines))
             removePageNumbers(page)
         }
         removeRunningHeaders(pages)

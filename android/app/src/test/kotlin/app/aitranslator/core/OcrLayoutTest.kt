@@ -186,6 +186,53 @@ class OcrLayoutTest {
     }
 
     @Test
+    fun cutColumnOfTheNeighbourPageIsDropped() {
+        val lines = body(listOf(15.0 to "Der Haupttext der fotografierten Seite steht hier und ist lang genug.",
+            0.0 to "Er geht über mehrere Zeilen weiter, so wie man es erwartet, gut.", 0.0 to "Und endet hier."), xRight = 400.0)
+        lines += (0 until 3).map { OcrLine(450.0, 100 + it * pitch, 595.0, 112 + it * pitch, "Warum Selbstständige schei $it", cut = true) }
+        val kept = OcrLayout.removeCutColumns(lines)
+        assertEquals(3, kept.size)
+        assertFalse(kept.any { "Warum" in it.text })
+    }
+
+    @Test
+    fun mainColumnStaysEvenWhenItTouchesTheEdge() {
+        val lines = (0 until 4).map { OcrLine(0.0, 100 + it * pitch, 500.0, 112 + it * pitch, "Knapp fotografierte Hauptspalte, Zeile $it mit Text", cut = true) }
+        assertEquals(4, OcrLayout.removeCutColumns(lines).size)
+    }
+
+    /** Synthetische Seite: 25 Zeilen aus buchstabengroßen Flecken, um [angle] Grad gedreht (Bildkoordinaten, y nach unten). */
+    private fun textBlobs(angle: Double): ByteArray {
+        val w = 700
+        val h = 900
+        val img = ByteArray(w * h) { 255.toByte() }
+        val r = Math.toRadians(angle)
+        for (line in 0 until 25) for (letter in 0 until 40) {
+            if ((line * 7 + letter * 3) % 11 == 0) continue // Wortlücken
+            val x = letter * 11.0 - 220
+            val y = line * 24.0 - 300
+            val cx = w / 2 + x * Math.cos(r) - y * Math.sin(r)
+            val cy = h / 2 + x * Math.sin(r) + y * Math.cos(r)
+            for (dy in -4..4) for (dx in -3..3) {
+                val px = (cx + dx).toInt()
+                val py = (cy + dy).toInt()
+                if (px in 0 until w && py in 0 until h) img[py * w + px] = 0
+            }
+        }
+        return img
+    }
+
+    @Test
+    fun skewOfTextLinesIsMeasured() {
+        for (angle in listOf(0.0, 5.0, -8.0, 30.0, 88.0)) {
+            val measured = OcrImage.estimateSkew(textBlobs(angle), 700, 900, 100.0)!!
+            val diff = Math.abs(((measured - angle) + 90 + 360) % 180 - 90)
+            assertTrue("Winkel $angle: gemessen $measured", diff < 1.0)
+        }
+        assertEquals(null, OcrImage.estimateSkew(ByteArray(10000) { 255.toByte() }, 100, 100, 100.0))
+    }
+
+    @Test
     fun stripImages() {
         assertEquals("A\n\nB", OcrLayout.stripImages("A\n\n[[Bild 1]]\n\nB\n\n[[Bild 2]]"))
     }

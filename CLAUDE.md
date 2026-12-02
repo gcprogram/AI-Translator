@@ -105,7 +105,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Texterkennung: wählen, „Fehlende Sprachen laden“, löschen; Schalter „Gemischte PDFs“, „Abbildungen übernehmen“). Menü → „Texterkennung (OCR)…“ (Datei/Bildordner,
   Text korrigierbar, Speichern, Bilder entfernen, Übersetzen); „Datei übersetzen…“ fragt bei Dokumenten ohne Text (Dialog) und erkennt JPG/PNG direkt.
   Tests: `OcrLayoutTest` (JVM, spiegelt die Python-Tests), `OcrDeviceTest` (Gerät; braucht `adb push tessdata/deu.traineddata /data/local/tmp/`,
-  optional `/data/local/tmp/scan.pdf` für einen echten Scan, Ergebnis im Logcat). Im Emulator geprüft: Download der Sprachen, Erkennung von scantest2 über den
+  optional `/data/local/tmp/scan.pdf` für einen echten Scan und Fotos (JPG) in `/data/local/tmp/photos`, Ergebnis im Logcat). Im Emulator geprüft: Download der Sprachen, Erkennung von scantest2 über den
   Dateiwähler, Bilder entfernen, DOCX-Export, scantest1 (8 Seiten 148 s, gleiche Qualität wie am PC). **Nicht geprüft:** die Rückfrage im Übersetzungslauf am
   Gerät (ohne Modell), Bildordner-Auswahl, echtes Handy (Tempo, Speicher bei 300 dpi: ~35 MB je Seite). **AI-Chat-MCP:** nachgezogen (Karte Translate,
   Abschnitt „Texterkennung“, Kern-Tests gespiegelt; dort nur kompiliert und APK gebaut, nicht auf dem Gerät geprüft, siehe `docs/TRANSLATE.md`).
@@ -151,8 +151,8 @@ powershell -File scriptsuild_exe.ps1                              # dist\AI-Tra
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 212 JVM-Tests
-./gradlew connectedDebugAndroidTest    # 229 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
+./gradlew testDebugUnitTest            # 215 JVM-Tests
+./gradlew connectedDebugAndroidTest    # 231 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 
 ## Offene Aufgaben (Reihenfolge)
