@@ -42,6 +42,7 @@ class Line:
     group: int = 0            # Spalte/Textblock (vergibt `order_lines`)
     left: float = 0.0         # Grenzen dieser Spalte
     right: float = 0.0
+    cut: bool = False         # endet am Rand des Originalbildes (abgeschnitten, meist Nachbarseite auf dem Foto)
 
     @property
     def h(self) -> float:
@@ -132,6 +133,35 @@ def remove_noise(lines: list[Line]) -> list[Line]:
             continue
         kept.append(ln)
     return kept
+
+
+def remove_cut_columns(lines: list[Line]) -> list[Line]:
+    """Spalten aus abgeschnittenen Zeilen fallen weg: Fotos zeigen oft einen Streifen der Nachbarseite, deren Zeilen am Bildrand
+    enden. Die Spalte mit dem meisten Text bleibt immer (auch wenn sie knapp fotografiert wurde)."""
+    text = [ln for ln in lines if ln.image is None]
+    if not any(ln.cut for ln in text):
+        return lines
+    # Spalten: Zeilen, deren waagrechte Bereiche sich deutlich überlappen (zusammenhängend)
+    parent = list(range(len(text)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    for i, a in enumerate(text):
+        for j in range(i + 1, len(text)):
+            b = text[j]
+            overlap = min(a.x1, b.x1) - max(a.x0, b.x0)
+            if overlap > 0.3 * min(a.x1 - a.x0, b.x1 - b.x0):
+                parent[find(j)] = find(i)
+    columns: dict[int, list[Line]] = {}
+    for i, ln in enumerate(text):
+        columns.setdefault(find(i), []).append(ln)
+    main = max(columns.values(), key=lambda col: sum(letters(ln.text) for ln in col))
+    dropped = {id(ln) for col in columns.values() if col is not main and sum(ln.cut for ln in col) >= 0.5 * len(col) for ln in col}
+    return [ln for ln in lines if id(ln) not in dropped]
 
 
 def remove_page_numbers(page: Page) -> None:
@@ -419,7 +449,7 @@ def _heading_level(par: _Paragraph, h: float) -> int:
 def build_text(pages: list[Page]) -> str:
     """Seiten (je mit Zeilen in beliebiger Reihenfolge) zu Markdown-Fließtext; Abbildungen als `[[Bild n]]`."""
     for page in pages:
-        page.lines = remove_noise(page.lines)
+        page.lines = remove_noise(remove_cut_columns(page.lines))
         remove_page_numbers(page)
     remove_running_headers(pages)
     for page in pages:

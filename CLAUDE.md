@@ -145,7 +145,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 214 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
+set PYTHONPATH=. && python -m unittest discover -s tests      # 219 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```

@@ -10,6 +10,7 @@ mit mehreren Sprachen zugleich verliert Tesseract die Umlaute („Gegenstiicke�
 from __future__ import annotations
 
 import logging
+import math
 import re
 import threading
 from dataclasses import dataclass, field
@@ -35,6 +36,10 @@ IMAGE_DPI = 100           # ausgeschnittene Abbildungen (klein halten)
 MASK_DPI = 36             # Auflösung für die Suche nach Abbildungen
 MIN_PAGE_LETTERS = 20     # Seite mit weniger Buchstaben gilt als „ohne Text“ (gemischte PDFs)
 MIN_ORIENTATION = 0.08    # Anteil Funktionswörter, ab dem die Lage als richtig gilt
+SKEW_DPI = 100            # Auflösung für die Messung von Lage und Schräglage
+MIN_SKEW = 0.4            # kleinere Schräglagen werden nicht korrigiert (Drehen kostet Schärfe)
+MIN_SKEW_POINTS = 20      # so viele Buchstaben braucht die Messung
+EDGE_SHARE = 0.015        # Zeilenende so nah am Bildrand (Anteil der kürzeren Seite): abgeschnitten
 MIN_DETECT_LETTERS = 150  # so viel Text braucht die Spracherkennung
 MIN_PAGE_IMAGE_PIXELS = 700  # Bilder in EPUB/DOCX ab dieser Größe (beide Seiten) gelten als Seitenscan
 A4_LONG_INCH = 11.69      # Bilddateien ohne Auflösung: als A4-Seite angenommen
@@ -124,7 +129,8 @@ class OcrEngine:
     options: OcrOptions
     images: ImageCollector | None = None
     cancel: threading.Event | None = None
-    rotation: int = 0                 # Lage der letzten Seite: Scans wechseln oft seitenweise
+    rotation: float = 0.0             # Drehung der letzten Seite (Grad, gegen den Uhrzeigersinn beim Rendern)
+    flipped: bool = False             # letzte Seite lag auf dem Kopf (gegenüber der gemessenen Zeilenlage)
     detected: str | None = None       # an der ersten Seite erkannte Sprache (Code)
     _lang: str = ""
     _decided: bool = False
@@ -152,7 +158,7 @@ class OcrEngine:
         if self.cancel is not None and self.cancel.is_set():
             raise OcrCancelled()
 
-    def _ocr_lines(self, scan: _Scan, rotation: int, dpi: int) -> list[Line]:
+    def _ocr_lines(self, scan: _Scan, rotation: float, dpi: int) -> list[Line]:
         """Erkannte Zeilen im Koordinatensystem der gedrehten Seite (Einheiten der Seite)."""
         import pymupdf
 
@@ -202,26 +208,50 @@ class OcrEngine:
         self._words = _WORDS.get(code, frozenset())
         return True
 
+    def _measure(self, scan: _Scan) -> float | None:
+        """Drehung, die die Zeilen waagrecht legt (Grad, auf dem Kopf oder nicht), aus einem kleinen Bild; None ohne genug Text."""
+        import pymupdf
+
+        zoom = SKEW_DPI / scan.units_per_inch
+        gray = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), colorspace=pymupdf.csGRAY, alpha=False)
+        norm = normalize_background(gray, SKEW_DPI)
+        phi = estimate_skew(norm.samples, norm.w, norm.h, norm.stride, SKEW_DPI)
+        if phi is None:
+            return None
+        return 0.0 if abs(phi) < MIN_SKEW else -phi
+
     def recognize(self, scan: _Scan) -> Page:
-        """Text und Abbildungen einer Seite."""
+        """Text und Abbildungen einer Seite. Lage und Schräglage werden vorher gemessen (Handyfotos liegen oft quer oder schief,
+        die Kamera merkt das bei Aufnahmen senkrecht nach unten nicht); ob die Seite auf dem Kopf steht, entscheidet die OCR."""
         self._check_cancel()
-        rotation = self.rotation
+        measured = self._measure(scan)
+        if measured is None:  # zu wenig Text zum Messen: wie bisher alle vier Lagen probieren
+            candidates = [self.rotation] + [r for r in (0.0, 180.0, 90.0, 270.0) if r != self.rotation]
+        else:
+            upright, flipped = measured % 360, (measured + 180) % 360
+            candidates = [flipped, upright] if self.flipped else [upright, flipped]
+            candidates += [(measured + 90) % 360, (measured - 90) % 360]  # falls die Messung um 90° danebenliegt
+        rotation = candidates[0]
         lines = self._ocr_lines(scan, rotation, self.options.dpi)
         if self._score(lines) < MIN_ORIENTATION:
             best, best_score = rotation, self._score(lines)
-            for other in (0, 180, 90, 270):
-                if other == rotation:
-                    continue
+            for other in candidates[1:]:
                 self._check_cancel()
                 score = self._score(self._ocr_lines(scan, other, PROBE_DPI))
                 if score > best_score + 0.03:
                     best, best_score = other, score
+                if best_score >= MIN_ORIENTATION:
+                    break
             if best != rotation:
                 rotation = best
                 lines = self._ocr_lines(scan, rotation, self.options.dpi)
         self.rotation = rotation
+        if measured is not None:
+            self.flipped = abs(((rotation - measured) % 360) - 180) < 1
         if self._decide_language(lines):
             lines = self._ocr_lines(scan, rotation, self.options.dpi)
+        for ln in lines:
+            ln.cut = _touches_edge(scan.page, rotation, ln)
         width, height = _rotated_size(scan.page, rotation)
         figures = self._figures(scan, rotation, lines) if self.options.keep_images and self.images is not None else []
         if figures:
@@ -230,7 +260,7 @@ class OcrEngine:
 
     # --- Abbildungen ----------------------------------------------------------------------------
 
-    def _figures(self, scan: _Scan, rotation: int, lines: list[Line]) -> list[Line]:
+    def _figures(self, scan: _Scan, rotation: float, lines: list[Line]) -> list[Line]:
         """Abbildungen der Seite als Bild-Zeilen (ausgeschnitten mit höchstens 100 dpi)."""
         import pymupdf
 
@@ -240,10 +270,16 @@ class OcrEngine:
         scale = MASK_DPI / scan.units_per_inch  # Seiteneinheiten → Pixel
         boxes = [(ln.x0 * scale, ln.y0 * scale, ln.x1 * scale, ln.y1 * scale) for ln in lines if is_good_line(ln.text)]
         regions = find_figures(pix.samples, pix.w, pix.h, pix.stride, boxes, MASK_DPI)
+        if not regions:
+            return []
+        # die gedrehte Seite einmal mit 100 dpi rendern und daraus ausschneiden (bei schiefen Seiten genauer als ein Clip)
+        zoom = IMAGE_DPI / scan.units_per_inch
+        page = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csRGB, alpha=False)
+        crop = IMAGE_DPI / MASK_DPI
         figures: list[Line] = []
         for x0, y0, x1, y1 in regions:
             rect = (x0 / scale, y0 / scale, x1 / scale, y1 / scale)
-            data = _crop(scan, rotation, rect)
+            data = _cut_out(page, int(x0 * crop), int(y0 * crop), int(x1 * crop), int(y1 * crop))
             if data:
                 figures.append(Line(*rect, image=self.images.add(data, "image/jpeg")))
         return figures
@@ -294,26 +330,77 @@ def _inside(line: Line, figure: Line) -> bool:
     return figure.x0 <= cx <= figure.x1 and figure.y0 <= cy <= figure.y1
 
 
-def _rotated_size(page, rotation: int) -> tuple[float, float]:
-    w, h = page.rect.width, page.rect.height
-    return (h, w) if rotation % 180 else (w, h)
-
-
-def _crop(scan: _Scan, rotation: int, rect: tuple[float, float, float, float]) -> bytes:
-    """Ausschnitt der gedrehten Seite als JPEG mit höchstens 100 dpi."""
+def _rotated_size(page, rotation: float) -> tuple[float, float]:
+    """Breite und Höhe der gedrehten Seite (umschließendes Rechteck, auch bei schiefen Winkeln)."""
     import pymupdf
 
-    page = scan.page
+    box = page.rect * pymupdf.Matrix(1, 1).prerotate(rotation)
+    return box.width, box.height
+
+
+def _touches_edge(page, rotation: float, line: Line) -> bool:
+    """Endet die Zeile (links oder rechts) am Rand des Originalbildes? Dann ist sie abgeschnitten, meist ein Stück der
+    Nachbarseite, die mit aufs Foto kam."""
+    import pymupdf
+
     turn = pymupdf.Matrix(1, 1).prerotate(rotation)
-    origin = (page.rect * turn).tl  # gedrehte Seite beginnt nicht bei 0,0
-    clip = pymupdf.Rect(rect[0] + origin.x, rect[1] + origin.y, rect[2] + origin.x, rect[3] + origin.y) * ~turn
-    clip.normalize()
-    clip &= page.rect
-    if clip.is_empty:
+    origin = (page.rect * turn).tl
+    inverse = ~turn
+    r = page.rect
+    tolerance = EDGE_SHARE * min(r.width, r.height)
+    for x in (line.x0, line.x1):
+        p = pymupdf.Point(x + origin.x, line.cy + origin.y) * inverse
+        if min(p.x - r.x0, r.x1 - p.x, p.y - r.y0, r.y1 - p.y) < tolerance:
+            return True
+    return False
+
+
+def _cut_out(pix, x0: int, y0: int, x1: int, y1: int) -> bytes:
+    """Rechteck aus einem RGB-Bild als JPEG."""
+    import pymupdf
+
+    x0, y0 = max(x0, 0), max(y0, 0)
+    x1, y1 = min(x1, pix.w), min(y1, pix.h)
+    if x1 <= x0 or y1 <= y0:
         return b""
-    zoom = IMAGE_DPI / scan.units_per_inch
-    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), clip=clip, alpha=False)
-    return pix.tobytes("jpeg", jpg_quality=75)
+    n, stride, data = pix.n, pix.stride, pix.samples
+    rows = b"".join(data[y * stride + x0 * n:y * stride + x1 * n] for y in range(y0, y1))
+    return pymupdf.Pixmap(pymupdf.csRGB, x1 - x0, y1 - y0, rows, False).tobytes("jpeg", jpg_quality=75)
+
+
+def estimate_skew(samples: bytes, width: int, height: int, stride: int, dpi: float) -> float | None:
+    """Winkel der Textzeilen (Grad, −90…90; 0 = waagrecht, 90 = senkrecht) aus einem ausgeglichenen Graubild. Gemessen an den
+    Mittelpunkten buchstabengroßer Flecken: entlang der richtigen Richtung fallen die Mittelpunkte einer Zeile in dasselbe
+    Fach (Projektionsprofil, Summe der Quadrate). Ränder, Schatten und Abbildungen stören so kaum. None ohne genug Text.
+    Drehen um −Winkel legt die Zeilen waagrecht (auf dem Kopf oder nicht)."""
+    table = bytes(1 if v < 128 else 0 for v in range(256))
+    dark = bytearray(width * height)
+    for y in range(height):
+        dark[y * width:(y + 1) * width] = samples[y * stride:y * stride + width].translate(table)
+    comps = [c for c in _components(dark, width, height) if c[4] >= 3]
+    limit = 0.4 * dpi
+    heights = sorted(c[3] - c[1] + 1 for c in comps if 2 <= c[3] - c[1] + 1 <= limit and 2 <= c[2] - c[0] + 1 <= limit)
+    if len(heights) < MIN_SKEW_POINTS:
+        return None
+    mh = heights[len(heights) // 2]
+    points = [((x0 + x1) / 2, (y0 + y1) / 2) for x0, y0, x1, y1, _ in comps
+              if 0.5 * mh <= y1 - y0 + 1 <= 2 * mh and 0.3 * mh <= x1 - x0 + 1 <= 3 * mh]
+    if len(points) < MIN_SKEW_POINTS:
+        return None
+    step = max(1.0, mh / 2)
+
+    def score(angle: float) -> int:
+        r = math.radians(angle)
+        c, s = math.cos(r), math.sin(r)
+        bins: dict[int, int] = {}
+        for x, y in points:
+            k = int((y * c - x * s) // step)
+            bins[k] = bins.get(k, 0) + 1
+        return sum(v * v for v in bins.values())
+
+    coarse = max(range(0, 180, 3), key=score)
+    fine = max((coarse + d / 4 for d in range(-12, 13)), key=score)
+    return ((fine + 90) % 180) - 90
 
 
 def paper_level(samples: bytes) -> int:

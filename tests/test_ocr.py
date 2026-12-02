@@ -9,7 +9,7 @@ from unittest import mock
 
 from translator import ocr
 from translator.images import ImageCollector, image_ids
-from translator.ocr_layout import Line, Page, build_text, follow_order, is_good_line, order_lines, remove_noise
+from translator.ocr_layout import Line, Page, build_text, follow_order, is_good_line, order_lines, remove_cut_columns, remove_noise
 
 TESSDATA = Path(__file__).resolve().parent.parent / "tessdata"
 HAS_GERMAN = (TESSDATA / "deu.traineddata").is_file()
@@ -169,6 +169,20 @@ class LayoutTests(unittest.TestCase):
     def test_strip_images(self):
         self.assertEqual("A\n\nB", ocr.strip_images("A\n\n[[Bild 1]]\n\nB\n\n[[Bild 2]]"))
 
+    def test_cut_column_of_the_neighbour_page_is_dropped(self):
+        lines = body([(15, "Der Haupttext der fotografierten Seite steht hier und ist lang genug."),
+                      (0, "Er geht über mehrere Zeilen weiter, so wie man es erwartet, gut."),
+                      (0, "Und endet hier.")], x_right=400)
+        neighbour = [Line(450, 100 + i * PITCH, 595, 112 + i * PITCH, f"Warum Selbstständige schei {i}", cut=True) for i in range(3)]
+        kept = remove_cut_columns(lines + neighbour)
+        self.assertEqual(3, len(kept))
+        self.assertFalse(any("Warum" in ln.text for ln in kept))
+
+    def test_main_column_stays_even_when_it_touches_the_edge(self):
+        lines = [Line(0, 100 + i * PITCH, 500, 112 + i * PITCH, f"Knapp fotografierte Hauptspalte, Zeile {i} mit Text", cut=True)
+                 for i in range(4)]
+        self.assertEqual(4, len(remove_cut_columns(lines)))
+
 
 class FigureTests(unittest.TestCase):
     W, HGT, DPI = 200, 280, 36
@@ -286,8 +300,9 @@ SAMPLE = [
 ]
 
 
-def _scanned_pdf(path: Path, pages: int = 1, rotate_second: bool = False, text_page: bool = False) -> None:
-    """PDF, dessen Seiten nur Bilder sind (wie ein Scan); optional zweite Seite auf dem Kopf oder als echte Textseite."""
+def _scanned_pdf(path: Path, pages: int = 1, rotate_second: bool = False, text_page: bool = False, angle: float = 0) -> None:
+    """PDF, dessen Seiten nur Bilder sind (wie ein Scan); optional zweite Seite auf dem Kopf oder als echte Textseite;
+    `angle` dreht alle Bildseiten (wie ein schief oder quer aufgenommenes Foto)."""
     import pymupdf
 
     out = pymupdf.open()
@@ -303,11 +318,35 @@ def _scanned_pdf(path: Path, pages: int = 1, rotate_second: bool = False, text_p
         if text_page and n == 1:
             out.insert_pdf(src)
             continue
-        rotation = 180 if rotate_second and n == 1 else 0
+        rotation = (180 if rotate_second and n == 1 else 0) + angle
         pix = page.get_pixmap(matrix=pymupdf.Matrix(200 / 72, 200 / 72).prerotate(rotation))
-        target = out.new_page(width=595, height=842)
+        target = out.new_page(width=pix.w * 72 / 200, height=pix.h * 72 / 200)
         target.insert_image(target.rect, stream=pix.tobytes("png"))
     out.save(path)
+
+
+class SkewTests(unittest.TestCase):
+    def measure(self, angle: float) -> float | None:
+        import pymupdf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "s.pdf"
+            _scanned_pdf(path, angle=angle)
+            with pymupdf.open(path) as doc:
+                pix = doc[0].get_pixmap(dpi=100, colorspace=pymupdf.csGRAY)
+                if ocr._has_numpy():
+                    pix = ocr.normalize_background(pix, 100)
+                return ocr.estimate_skew(pix.samples, pix.w, pix.h, pix.stride, 100)
+
+    def test_upright_slanted_and_sideways_pages_are_measured(self):
+        for angle, expected in ((0, 0), (7, 7), (-4, -4), (90, 90), (95, -85)):
+            measured = self.measure(angle)
+            self.assertIsNotNone(measured)
+            diff = abs(((measured - expected) + 90) % 180 - 90)
+            self.assertLess(diff, 1.0, f"Drehung {angle}: gemessen {measured}, erwartet {expected}")
+
+    def test_blank_page_gives_none(self):
+        self.assertIsNone(ocr.estimate_skew(bytes([255]) * 10000, 100, 100, 100, 100))
 
 
 @unittest.skipUnless(HAS_GERMAN, "tessdata/deu.traineddata fehlt (Texterkennung nicht geprüft)")
@@ -334,6 +373,14 @@ class RecognitionTests(unittest.TestCase):
         self.assertGreaterEqual(len(images.images), 1)
         self.assertIn((2, 2), progress)
         self.assertEqual("de", result.language)
+
+    def test_sideways_and_slanted_photos_are_turned_upright(self):
+        for angle in (90, 266, 6):
+            path = self.dir / f"foto{angle}.pdf"
+            _scanned_pdf(path, angle=angle)
+            text = ocr.ocr_document(path, None, self.options).text
+            self.assertIn("seine Schwester", text, f"Drehung {angle}: {text}")
+            self.assertIn("Er hatte viele Pläne gehabt", text, f"Drehung {angle}: {text}")
 
     def test_mixed_pdf_only_recognizes_pages_without_text(self):
         path = self.dir / "mixed.pdf"
