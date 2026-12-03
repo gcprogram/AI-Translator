@@ -88,6 +88,61 @@ class DialogTests(unittest.TestCase):
         self.assertIn("seine Schwester", handed[0][0])
 
 
+@unittest.skipUnless(HAVE_TK, "Tk nicht verfügbar")
+class ReviewPanelTests(unittest.TestCase):
+    def setUp(self):
+        import pymupdf
+
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        doc = pymupdf.open()
+        page = doc.new_page(width=200, height=100)
+        jpeg = page.get_pixmap(dpi=72).tobytes("jpeg")
+        from translator.ocr_check import PageView
+        self.views = [PageView(jpeg, 200, 100, [(10, 10, 190, 20, "Das Haus stand leer")]),
+                      PageView(jpeg, 200, 100, [(10, 30, 190, 40, "Der Mann Ecsamten kam")])]
+
+    def panel(self):
+        from translator import ocr
+        from translator.ocr_check import WordChecker
+        from translator.ocr_dialog import OcrReviewPanel
+
+        config = Config()
+        panel = OcrReviewPanel(self.root, config)
+        panel.pack()
+        with mock.patch("translator.ocr_dialog.WordChecker.load",
+                        return_value=WordChecker({"das", "haus", "stand", "leer", "der", "mann", "kam"})):
+            panel.show(ocr.OcrResult("Das Haus stand leer.\n\nDer Mann Ecsamten kam.", 2, "de", self.views))
+        self.root.update()
+        return panel
+
+    def test_unknown_words_are_marked_and_jump_shows_the_page(self):
+        panel = self.panel()
+        self.assertEqual(["Ecsamten"], [w for _s, _e, w in panel.problems])
+        self.assertIn("Qualität: 88 %", panel.quality.get())
+        panel.jump(1)
+        self.assertEqual(1, panel.page)
+        self.assertEqual((10, 30, 190, 40), panel.marked)
+        self.assertEqual("Ecsamten", panel.text.get("sel.first", "sel.last"))
+
+    def test_add_word_and_replace_all(self):
+        panel = self.panel()
+        user = Path(self.tmp.name) / "woerter.txt"
+        panel.jump(1)
+        with mock.patch("translator.ocr_dialog.add_user_word") as add:
+            panel.add_word()
+        add.assert_called_once_with("Ecsamten")
+        self.assertEqual([], panel.problems)
+        with mock.patch("translator.ocr_dialog.simpledialog.askstring", side_effect=["Mann", "Herr"]), \
+                mock.patch("translator.ocr_dialog.messagebox.showinfo"):
+            panel.replace_all()
+        self.assertIn("Der Herr Ecsamten kam.", panel.content())
+        self.assertFalse(user.exists())
+
+
 def _options_with(tessdata):
     original = ocr.OcrOptions.__init__
 

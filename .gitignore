@@ -24,3 +24,4 @@ llama-server.log
 tessdata/
 scantest*.pdf
 2026-12-02 Scantest/
+ocr_woerter.txt

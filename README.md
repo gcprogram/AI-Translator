@@ -51,6 +51,12 @@ an der ersten Seite bestimmt und danach allein benutzt (mehrere Sprachen zugleic
 5–20 s je Seite. Grenzen: Handyfotos mit gewölbten Zeilen werden schlecht erkannt, Buchstaben im tiefen Schatten am Bundsteg fehlen.
 Gemischte PDFs (Seiten mit und ohne Text) prüft das Programm Seite für Seite, wenn das unter Einstellungen → Texterkennung eingeschaltet ist.
 
+Handyfotos dürfen quer oder schief sein: die Lage der Zeilen wird vor der Erkennung gemessen und die Seite aufgerichtet; Streifen der Nachbarseite
+am Bildrand fallen weg. Nach der Erkennung folgt ein **Prüfschritt**: links das Seitenbild, rechts der Text, Wörter, die das Wörterbuch nicht kennt,
+sind markiert (◀ ▶ springt hin und zeigt die Zeile im Bild), dazu eine geschätzte Qualität in Prozent. „Ins Wörterbuch“ merkt sich Namen und
+Fachwörter, „Überall ersetzen…“ korrigiert wiederkehrende Lesefehler. Die Wörterlisten (FrequencyWords, CC-BY-SA 4.0) lädt „Fehlende Sprachen laden“
+mit.
+
 ## Aufbau
 
 | Modul | Aufgabe |
@@ -68,7 +74,8 @@ Gemischte PDFs (Seiten mit und ohne Text) prüft das Programm Seite für Seite, 
 | `translator/dialogs.py` | Glossar-Editor, Suchen/Ersetzen |
 | `translator/ocr.py` | Texterkennung: Sprachdateien, Seiten rendern, Lage, Abbildungen, Dokumentarten |
 | `translator/ocr_layout.py` | Erkannte Zeilen → Fließtext (Absätze, Spalten, Trennungen, Kopfzeilen, Fußnoten, Überschriften) |
-| `translator/ocr_dialog.py` | Dialoge „Texterkennung (OCR)…“ und „Umwandeln…“ |
+| `translator/ocr_dialog.py` | Dialoge „Texterkennung (OCR)…“ (mit Prüfansicht) und „Umwandeln…“ |
+| `translator/ocr_check.py` | Prüfschritt: Wörterlisten, unbekannte Wörter, Qualität, Textstelle auf der Seite |
 
 Tests: `python -m unittest discover -s tests` (benötigt `PYTHONPATH=.`).
 

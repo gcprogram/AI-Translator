@@ -103,6 +103,18 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   im Schatten am Bundsteg) und `scantest2.pdf` (3 Seiten; Seite 3 ein Handyfoto mit gewölbten Zeilen: weitgehend Müll – Entzerrung fehlt). Beide Dateien sind
   gitignored (Buchinhalt). Später gewünscht:
   durchsuchbares PDF als Exportformat.
+  **Fotos** (Benutzertest 02.12. mit 9 Buchfotos, gitignored `2026-12-02 Scantest/`): Kamera speichert Aufnahmen senkrecht nach unten oft quer (EXIF=1).
+  Deshalb wird vor der OCR der Zeilenwinkel gemessen (`estimate_skew`: Mittelpunkte buchstabengroßer Flecken, Projektionsprofil, 100 dpi; Drehen um −Winkel)
+  und um jeden Winkel aufgerichtet; die OCR entscheidet nur noch „auf dem Kopf“. Zeilen, die am Rand des Originalbildes enden, sind `cut`; Spalten daraus fallen
+  weg (`ocr_layout.remove_cut_columns`, Streifen der Nachbarseite; die textreichste Spalte bleibt). Offen: gewölbte Zeilen/Perspektive (keine Entzerrung).
+  **Prüfschritt** (`translator/ocr_check.py`, Prüfansicht `ocr_dialog.OcrReviewPanel`; Tests `test_ocr_check.py`, `ReviewPanelTests`): nach jeder OCR links das Seitenbild
+  (`OcrResult.views`: JPEG 110 dpi, schon gedreht, plus Zeilen mit Lage), rechts der Text; unbekannte Wörter rot markiert, „◀/▶ Unbekanntes“ springt hin und
+  umrahmt die Zeile im Bild (`locate` über Wort + Kontext), „Ins Wörterbuch“ (`ocr_woerter.txt` neben der Exe, gitignored), „Überall ersetzen…“, Qualität =
+  Anteil bekannter Wörter (gesamt und je Seite). Wörterlisten: FrequencyWords (hermitdave, Untertitel, CC-BY-SA 4.0), volle Liste, Häufigkeit ≥ 3, als
+  `tessdata/words_<code>.txt` (de/en/fr/es; „Fehlende Sprachen laden“ holt sie mit, ca. 10–20 MB Rohdaten); deutsche Komposita werden zerlegt (Fugen-s),
+  Glossar und eigenes Wörterbuch zählen als bekannt, Ziffern im Wort und einzelne Buchstaben (außer a/à/e/i/o/u/y, nicht vor Nummern wie „D-53489“) sind
+  verdächtig, Adressen werden übersprungen. An den Fotos: 97 % gesamt, fast alle Markierungen echte Lesefehler. Im Übersetzungslauf endet die OCR mit dem
+  Prüfschritt (`gui.ReviewRequested` → OCR-Fenster mit Ergebnis, „Übersetzen“ geht weiter). Ja/zh/ko: keine Liste, keine Markierung.
   **Android-App (Translator):** gleiche Logik in Kotlin: `core/OcrLayout.kt` (1:1 zu `ocr_layout.py`), `core/OcrImage.kt` (Hintergrund, Abbildungen, Lage),
   `core/OcrLanguages.kt`, `ocr/OcrEngine.kt` (**Tesseract4Android 4.9.0 openmp von JitPack**, `TessBaseAPI` + `ResultIterator` RIL_TEXTLINE, Seiten über Androids
   `PdfRenderer`, Bilder über `BitmapFactory` mit A4-Annahme), `ocr/OcrDocuments.kt` (PDF, gemischt: Textseiten über `DocumentReader.readPdfPages` mit PDFBox,
@@ -150,7 +162,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 228 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
+set PYTHONPATH=. && python -m unittest discover -s tests      # 242 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
 powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```

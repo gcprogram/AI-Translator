@@ -373,6 +373,9 @@ class RecognitionTests(unittest.TestCase):
         self.assertGreaterEqual(len(images.images), 1)
         self.assertIn((2, 2), progress)
         self.assertEqual("de", result.language)
+        self.assertEqual(2, len(result.views))  # Seitenbilder für die Prüfansicht
+        self.assertTrue(result.views[1].image.startswith(b"\xff\xd8"))
+        self.assertTrue(any("Schwester" in line[4] for line in result.views[1].lines))
 
     def test_sideways_and_slanted_photos_are_turned_upright(self):
         for angle in (90, 266, 6):

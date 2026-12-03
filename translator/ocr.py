@@ -21,6 +21,7 @@ from .config import APP_DIR
 from .downloader import DownloadError, download_file
 from .images import ImageCollector, image_id_of_line, image_token, sniff_mime, sniff_size
 from .langdetect import _WORDS, detect_language
+from .ocr_check import PageView
 from .ocr_layout import Line, Page, build_text, is_good_line, letters
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ MIN_ORIENTATION = 0.08    # Anteil Funktionswörter, ab dem die Lage als richtig
 SKEW_DPI = 100            # Auflösung für die Messung von Lage und Schräglage
 MIN_SKEW = 0.4            # kleinere Schräglagen werden nicht korrigiert (Drehen kostet Schärfe)
 MIN_SKEW_POINTS = 20      # so viele Buchstaben braucht die Messung
+PREVIEW_DPI = 110         # Seitenbild in der Prüfansicht
 EDGE_SHARE = 0.015        # Zeilenende so nah am Bildrand (Anteil der kürzeren Seite): abgeschnitten
 MIN_DETECT_LETTERS = 150  # so viel Text braucht die Spracherkennung
 MIN_PAGE_IMAGE_PIXELS = 700  # Bilder in EPUB/DOCX ab dieser Größe (beide Seiten) gelten als Seitenscan
@@ -112,6 +114,7 @@ class OcrOptions:
     mixed: bool = False                     # PDF Seite für Seite prüfen (Seiten mit Text werden nicht erkannt)
     keep_images: bool = True                # Abbildungen aus den Scans ausschneiden
     dpi: int = OCR_DPI
+    previews: bool = True                   # Seitenbilder für die Prüfansicht behalten
 
 
 Progress = Callable[[int, int, str], None]
@@ -135,6 +138,7 @@ class OcrEngine:
     _lang: str = ""
     _decided: bool = False
     _words: frozenset[str] = field(default_factory=frozenset)
+    views: list[PageView] = field(default_factory=list)  # Seiten für die Prüfansicht (Bild und Zeilen)
 
     def __post_init__(self) -> None:
         codes = [c for c in self.options.languages if c in _BY_CODE]
@@ -256,7 +260,18 @@ class OcrEngine:
         figures = self._figures(scan, rotation, lines) if self.options.keep_images and self.images is not None else []
         if figures:
             lines = [ln for ln in lines if is_good_line(ln.text) or not any(_inside(ln, f) for f in figures)]
+        if self.options.previews:
+            self.views.append(self._preview(scan, rotation, lines, width, height))
         return Page(lines + figures, width, height, ordered=True)
+
+    def _preview(self, scan: _Scan, rotation: float, lines: list[Line], width: float, height: float) -> PageView:
+        """Kleines Graubild der aufgerichteten Seite (JPEG) mit den erkannten Zeilen, für die Prüfansicht."""
+        import pymupdf
+
+        zoom = PREVIEW_DPI / scan.units_per_inch
+        pix = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csGRAY, alpha=False)
+        return PageView(pix.tobytes("jpeg", jpg_quality=70), width, height,
+                        [(ln.x0, ln.y0, ln.x1, ln.y1, ln.text) for ln in lines if ln.text.strip()])
 
     # --- Abbildungen ----------------------------------------------------------------------------
 
@@ -583,6 +598,7 @@ class OcrResult:
     text: str
     pages: int = 0          # erkannte Seiten
     language: str | None = None
+    views: list[PageView] = field(default_factory=list)  # Seitenbilder und Zeilen für die Prüfansicht
 
 
 def ocr_document(path: Path | str, images: ImageCollector | None, options: OcrOptions,
@@ -605,7 +621,7 @@ def ocr_document(path: Path | str, images: ImageCollector | None, options: OcrOp
             with pymupdf.open(file) as doc:
                 pages.append(engine.recognize(_image_scan(doc)))
         report(len(files), len(files), "Fertig")
-        return OcrResult(build_text(pages), len(files), engine.detected)
+        return OcrResult(build_text(pages), len(files), engine.detected, engine.views)
 
     ext = path.suffix.lower()
     if ext in IMAGE_EXTENSIONS:
@@ -613,7 +629,7 @@ def ocr_document(path: Path | str, images: ImageCollector | None, options: OcrOp
         with pymupdf.open(path) as doc:
             page = engine.recognize(_image_scan(doc))
         report(1, 1, "Fertig")
-        return OcrResult(build_text([page]), 1, engine.detected)
+        return OcrResult(build_text([page]), 1, engine.detected, engine.views)
     if ext == ".pdf":
         return _ocr_pdf(path, engine, images, options, report)
     if ext in (".epub", ".docx", ".md"):
@@ -636,7 +652,7 @@ def _ocr_pdf(path: Path, engine: OcrEngine, images: ImageCollector | None, optio
             pages.append(engine.recognize(_pdf_scan(page)))
             recognized += 1
     report(total, total, "Fertig")
-    return OcrResult(build_text(pages), recognized, engine.detected)
+    return OcrResult(build_text(pages), recognized, engine.detected, engine.views)
 
 
 def _ocr_embedded(path: Path, engine: OcrEngine, images: ImageCollector | None, report: Progress) -> OcrResult:
@@ -679,7 +695,7 @@ def _ocr_embedded(path: Path, engine: OcrEngine, images: ImageCollector | None, 
             out.append(image_token(images.add(asset.data, asset.mime)))
     flush()
     report(len(scans), len(scans), "Fertig")
-    return OcrResult("\n\n".join(out), len(scans), engine.detected)
+    return OcrResult("\n\n".join(out), len(scans), engine.detected, engine.views)
 
 
 def strip_images(text: str) -> str:

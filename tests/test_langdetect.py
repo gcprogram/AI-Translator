@@ -169,9 +169,17 @@ class GuiFlowTest(unittest.TestCase):
         recognized = ocr.OcrResult(SAMPLES["fr"], 5, "fr")
         with mock.patch("translator.gui.ocr_options", return_value=ocr.OcrOptions(languages=["fr"])), \
                 mock.patch.object(ocr, "ocr_document", return_value=recognized) as run:
-            self.app._load_and_translate(str(self.dir / "scan.epub"), self.config())
+            self.app._guarded(self.app._load_and_translate, str(self.dir / "scan.epub"), self.config())
         run.assert_called_once()
         self.assertIn(("language", "fr"), self.events)
+        # erst der Prüfschritt: das Ergebnis geht ins OCR-Fenster, übersetzt wird noch nicht
+        review = [e for e in self.events if e[0] == "ocr_review"]
+        self.assertEqual(1, len(review))
+        self.assertIs(recognized, review[0][1])
+        self.assertFalse([e for e in self.events if e[0] == "result"])
+        # „Übersetzen“ im OCR-Fenster: der (geprüfte) Text wird übersetzt
+        self.events.clear()
+        self.app._load_and_translate(None, self.config(), review[0][1].text)
         self.assertTrue([e for e in self.events if e[0] == "result"])
 
     def test_french_book_with_english_selected_is_translated_as_french(self):

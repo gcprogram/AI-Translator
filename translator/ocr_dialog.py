@@ -10,8 +10,13 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import Callable
 
+import re
+from tkinter import simpledialog
+
 from . import ocr
 from .config import Config
+from .glossary import GLOSSARY_PATH, load_glossary
+from .ocr_check import PageView, WordChecker, add_user_word, download_word_list, has_word_list, locate, quality_text, words_path
 from .documents import SUPPORTED_EXTENSIONS, read_document
 from .downloader import DownloadCancelled, DownloadError
 from .exporters import SAVE_FILETYPES, save_document
@@ -36,7 +41,8 @@ class OcrDialog:
     """Gescanntes Dokument (PDF, EPUB, DOCX, JPG/PNG) oder einen Bildordner erkennen. Das Ergebnis steht im Textfeld (dort
     korrigierbar) und lässt sich speichern, ohne Bilder speichern oder direkt übersetzen."""
 
-    def __init__(self, parent: tk.Misc, config: Config, on_translate: Callable[[str, ImageCollector, str | None], None] | None = None):
+    def __init__(self, parent: tk.Misc, config: Config, on_translate: Callable[[str, ImageCollector, str | None], None] | None = None,
+                 result: ocr.OcrResult | None = None, images: ImageCollector | None = None, source: Path | None = None):
         self.config = config
         self.on_translate = on_translate
         self.events: queue.Queue = queue.Queue()
@@ -48,7 +54,7 @@ class OcrDialog:
 
         win = self.win = tk.Toplevel(parent)
         win.title("Texterkennung (OCR)")
-        win.minsize(640, 560)
+        win.minsize(980, 680)
         win.columnconfigure(0, weight=1)
         win.rowconfigure(5, weight=1)
 
@@ -63,7 +69,9 @@ class OcrDialog:
         self.source_text = tk.StringVar(value="PDF, EPUB, DOCX, JPG/PNG oder ein Ordner mit JPG/PNG")
         ttk.Label(top, textvariable=self.source_text, foreground="gray").grid(row=0, column=3, sticky="w", padx=8)
 
-        langs = ttk.LabelFrame(win, text="Sprachen der Vorlage (die passende wird an der ersten Seite erkannt)")
+        self.settings_btn = ttk.Button(top, text="Einstellungen ▴", command=self.toggle_settings)
+        self.settings_btn.grid(row=0, column=4, sticky="e")
+        langs = self.langs_frame = ttk.LabelFrame(win, text="Sprachen der Vorlage (die passende wird an der ersten Seite erkannt)")
         langs.grid(row=1, column=0, sticky="we", padx=10, pady=4)
         self.lang_vars: dict[str, tk.BooleanVar] = {}
         self.lang_labels: dict[str, tk.StringVar] = {}
@@ -76,7 +84,7 @@ class OcrDialog:
         self.download_btn = ttk.Button(langs, text="Fehlende Sprachen laden", command=self.download)
         self.download_btn.grid(row=3, column=0, sticky="w", padx=6, pady=(4, 6))
 
-        options = ttk.Frame(win)
+        options = self.options_frame = ttk.Frame(win)
         options.grid(row=2, column=0, sticky="we", padx=10)
         self.keep_images = tk.BooleanVar(value=config.ocr_keep_images)
         ttk.Checkbutton(options, text="Abbildungen aus den Scans übernehmen (höchstens 100 dpi)", variable=self.keep_images).pack(anchor="w")
@@ -95,8 +103,9 @@ class OcrDialog:
         self.info = tk.StringVar(value="")
         ttk.Label(win, textvariable=self.info, wraplength=720).grid(row=4, column=0, sticky="w", padx=10)
 
-        self.result = scrolledtext.ScrolledText(win, wrap=tk.WORD, undo=True, height=16)
-        self.result.grid(row=5, column=0, sticky="nsew", padx=10, pady=4)
+        self.review = OcrReviewPanel(win, config)
+        self.review.grid(row=5, column=0, sticky="nsew", padx=10, pady=4)
+        self.result = self.review.text
 
         buttons = ttk.Frame(win)
         buttons.grid(row=6, column=0, pady=(4, 10))
@@ -112,6 +121,10 @@ class OcrDialog:
         win.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh_languages()
         win.after(POLL_MS, self._poll)
+        if result is not None:  # aus dem Übersetzungslauf: gleich prüfen
+            if source is not None:
+                self._set_source(source)
+            self._show_result(result, images or ImageCollector())
 
     # --- Sprachen -----------------------------------------------------------------------------
 
@@ -119,6 +132,8 @@ class OcrDialog:
         installed = set(ocr.installed_languages())
         for lang in ocr.LANGUAGES:
             state = "geladen" if lang.code in installed else f"fehlt, {lang.size_text}"
+            if lang.code in installed and has_word_list(lang.code) and not words_path(lang.code, ocr.TESSDATA_DIR).is_file():
+                state += ", Wörterliste fehlt"
             self.lang_labels[lang.code].set(f"{lang.title} ({state})")
         self._update_buttons()
 
@@ -132,17 +147,21 @@ class OcrDialog:
 
     def download(self) -> None:
         missing = [c for c in self._selected() if c not in ocr.installed_languages()]
-        if not missing:
-            self.info.set("Alle gewählten Sprachen sind vorhanden.")
+        lists = [c for c in self._selected() if has_word_list(c) and not words_path(c, ocr.TESSDATA_DIR).is_file()]
+        if not missing and not lists:
+            self.info.set("Alle gewählten Sprachen und Wörterlisten sind vorhanden.")
             return
 
         def work() -> None:
+            progress = lambda done, total: self.events.put(("progress", done, total, ""))  # noqa: E731
             for i, code in enumerate(missing):
                 lang = ocr.language(code)
                 self.events.put(("info", f"Lade {lang.title} ({i + 1}/{len(missing)})…"))
-                ocr.download_language(code, on_progress=lambda done, total: self.events.put(("progress", done, total, "")),
-                                      cancel=self.cancel)
-            self.events.put(("downloaded", f"{len(missing)} Sprache(n) geladen."))
+                ocr.download_language(code, on_progress=progress, cancel=self.cancel)
+            for code in lists:  # Wörterliste für den Prüfschritt (unbekannte Wörter markieren)
+                self.events.put(("info", f"Lade Wörterliste {ocr.language(code).title}…"))
+                download_word_list(code, ocr.TESSDATA_DIR, on_progress=progress, cancel=self.cancel)
+            self.events.put(("downloaded", f"{len(missing)} Sprache(n), {len(lists)} Wörterliste(n) geladen."))
 
         self._run(work)
 
@@ -232,17 +251,27 @@ class OcrDialog:
             pass
         self.win.after(POLL_MS, self._poll)
 
+    def toggle_settings(self, show: bool | None = None) -> None:
+        """Sprachauswahl und Optionen ein- oder ausklappen (nach der Erkennung braucht die Prüfansicht den Platz)."""
+        visible = bool(self.langs_frame.winfo_ismapped()) if show is None else not show
+        for frame in (self.langs_frame, self.options_frame):
+            if visible:
+                frame.grid_remove()
+            else:
+                frame.grid()
+        self.settings_btn.configure(text="Einstellungen ▾" if visible else "Einstellungen ▴")
+
     def _show_result(self, result: ocr.OcrResult, images: ImageCollector) -> None:
         self.busy = False
+        if result.text.strip():
+            self.toggle_settings(show=False)
         self.images = images
         self.language = result.language
-        self.result.delete("1.0", tk.END)
-        self.result.insert("1.0", result.text)
-        self.result.edit_reset()
+        self.review.show(result)
         figures = len(image_ids(result.text))
         language = f", Sprache: {display_name(result.language)}" if result.language else ""
         self.info.set(f"Fertig: {result.pages} Seite(n) erkannt, {len(result.text)} Zeichen, {figures} Abbildung(en){language}. "
-                      "Der Text ist im Feld korrigierbar.")
+                      "Bitte prüfen: markierte Wörter kennt das Wörterbuch nicht (◀ ▶ springt hin, links die Stelle im Bild).")
         self.progress.configure(value=100)
         if not result.text.strip():
             self.info.set("Es wurde kein Text erkannt.")
@@ -274,6 +303,7 @@ class OcrDialog:
         count = len(image_ids(content))
         self.result.delete("1.0", tk.END)
         self.result.insert("1.0", ocr.strip_images(content))
+        self.review.refresh()
         self.info.set(f"{count} Bild(er) entfernt.")
         self._update_buttons()
 
@@ -383,3 +413,251 @@ class ConvertDialog:
             messagebox.showerror("Fehler", f"Umwandeln fehlgeschlagen: {exc}", parent=self.win)
         else:
             self.info.set(f"Gespeichert: {target}")
+
+
+class OcrReviewPanel(ttk.Frame):
+    """Prüfansicht nach der Texterkennung: links das Seitenbild mit der Zeile, in der der Cursor steht (rot umrahmt), rechts der
+    korrigierbare Text. Wörter, die weder Wörterliste noch Glossar noch eigenes Wörterbuch kennen, sind markiert; dazu die
+    geschätzte Qualität (Anteil bekannter Wörter) für das Dokument und die gezeigte Seite."""
+
+    REFRESH_MS = 700
+
+    def __init__(self, parent: tk.Misc, config: Config):
+        super().__init__(parent)
+        self.config = config
+        self.views: list[PageView] = []
+        self.page = 0
+        self.zoom = 1.0
+        self.marked: tuple[float, float, float, float] | None = None
+        self.checker = WordChecker(set())
+        self.problems: list[tuple[int, int, str]] = []
+        self._photo = None
+        self._pending: str | None = None
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        panes = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
+        panes.grid(row=0, column=0, sticky="nsew")
+
+        left = ttk.Frame(panes)
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(1, weight=1)
+        nav = ttk.Frame(left)
+        nav.grid(row=0, column=0, sticky="we")
+        ttk.Button(nav, text="◀", width=3, command=lambda: self.show_page(self.page - 1)).pack(side=tk.LEFT)
+        self.page_text = tk.StringVar(value="kein Seitenbild")
+        ttk.Label(nav, textvariable=self.page_text).pack(side=tk.LEFT, padx=6)
+        ttk.Button(nav, text="▶", width=3, command=lambda: self.show_page(self.page + 1)).pack(side=tk.LEFT)
+        ttk.Button(nav, text="+", width=3, command=lambda: self.set_zoom(self.zoom * 1.25)).pack(side=tk.RIGHT)
+        ttk.Button(nav, text="−", width=3, command=lambda: self.set_zoom(self.zoom / 1.25)).pack(side=tk.RIGHT)
+        self.canvas = tk.Canvas(left, background="#808080", highlightthickness=0, width=420)
+        self.canvas.grid(row=1, column=0, sticky="nsew")
+        ys = ttk.Scrollbar(left, orient=tk.VERTICAL, command=self.canvas.yview)
+        ys.grid(row=1, column=1, sticky="ns")
+        xs = ttk.Scrollbar(left, orient=tk.HORIZONTAL, command=self.canvas.xview)
+        xs.grid(row=2, column=0, sticky="we")
+        self.canvas.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        self.canvas.bind("<Configure>", lambda _e: self._draw())
+        panes.add(left, weight=1)
+
+        right = ttk.Frame(panes)
+        right.columnconfigure(0, weight=1)
+        right.rowconfigure(2, weight=1)
+        self.quality = tk.StringVar(value="")
+        ttk.Label(right, textvariable=self.quality).grid(row=0, column=0, sticky="w")
+        tools = ttk.Frame(right)
+        tools.grid(row=1, column=0, sticky="we", pady=2)
+        ttk.Button(tools, text="◀ Unbekanntes", command=lambda: self.jump(-1)).pack(side=tk.LEFT)
+        ttk.Button(tools, text="Unbekanntes ▶", command=lambda: self.jump(1)).pack(side=tk.LEFT, padx=4)
+        ttk.Button(tools, text="Ins Wörterbuch", command=self.add_word).pack(side=tk.LEFT)
+        ttk.Button(tools, text="Überall ersetzen…", command=self.replace_all).pack(side=tk.LEFT, padx=4)
+        self.text = scrolledtext.ScrolledText(right, wrap=tk.WORD, undo=True, height=16, font="TkTextFont")
+        self.text.grid(row=2, column=0, sticky="nsew")
+        self.text.tag_configure("unknown", background="#ffd0d0")
+        self.text.tag_configure("current", background="#ffb000")
+        self.text.bind("<KeyRelease>", lambda _e: self._schedule())
+        self.text.bind("<ButtonRelease-1>", lambda _e: self.follow_cursor())
+        panes.add(right, weight=2)
+
+    # --- Inhalt ---------------------------------------------------------------------------------
+
+    def show(self, result: ocr.OcrResult) -> None:
+        self.views = list(result.views)
+        codes = [result.language] if result.language else list(self.config.ocr_languages)
+        try:
+            glossary = load_glossary(self.config.glossary_path or GLOSSARY_PATH)
+        except Exception:
+            glossary = {}
+        self.checker = WordChecker.load(codes, ocr.TESSDATA_DIR, glossary=glossary)
+        self.text.delete("1.0", tk.END)
+        self.text.insert("1.0", result.text)
+        self.text.edit_reset()
+        self.page = 0
+        self.marked = None
+        self.refresh()
+        self.show_page(0)
+
+    def content(self) -> str:
+        return self.text.get("1.0", "end-1c")
+
+    def _schedule(self) -> None:
+        if self._pending is not None:
+            self.after_cancel(self._pending)
+        self._pending = self.after(self.REFRESH_MS, self.refresh)
+
+    def refresh(self) -> None:
+        """Markierungen und Qualität neu berechnen (nach Änderungen am Text)."""
+        self._pending = None
+        text = self.content()
+        self.text.tag_remove("unknown", "1.0", tk.END)
+        self.problems = self.checker.problems(text)
+        for start, end, _word in self.problems:
+            self.text.tag_add("unknown", f"1.0+{start}c", f"1.0+{end}c")
+        self._update_quality(text)
+
+    def _update_quality(self, text: str | None = None) -> None:
+        if not self.checker.available:
+            self.quality.set("Keine Wörterliste für diese Sprache: „Fehlende Sprachen laden“ holt sie (Deutsch, Englisch, Französisch, "
+                             "Spanisch). Ohne Liste wird nichts markiert.")
+            return
+        known, total = self.checker.quality(text if text is not None else self.content())
+        line = quality_text(known, total)
+        if self.views:
+            page_text = " ".join(item[4] for item in self.views[self.page].lines)
+            pk, pt = self.checker.quality(page_text)
+            if pt:
+                line += f" · Seite {self.page + 1}: {round(100 * pk / pt)} %"
+        self.quality.set(f"{line} · {len(self.problems)} markiert")
+
+    # --- Seitenbild -----------------------------------------------------------------------------
+
+    def show_page(self, index: int, mark: tuple[float, float, float, float] | None = None) -> None:
+        if not self.views:
+            self.page_text.set("kein Seitenbild")
+            self.canvas.delete("all")
+            return
+        index = max(0, min(index, len(self.views) - 1))
+        if index != self.page:
+            self.marked = None
+        self.page = index
+        if mark is not None:
+            self.marked = mark
+        self.page_text.set(f"Seite {index + 1}/{len(self.views)}")
+        self._draw()
+        self._update_quality()
+
+    def set_zoom(self, zoom: float) -> None:
+        self.zoom = max(0.5, min(zoom, 4.0))
+        self._draw()
+
+    def _draw(self) -> None:
+        if not self.views:
+            return
+        import base64
+
+        import pymupdf
+
+        view = self.views[self.page]
+        width = max(self.canvas.winfo_width(), 200)
+        target = width * self.zoom
+        with pymupdf.open(stream=view.image, filetype="jpeg") as doc:
+            scale = target / doc[0].rect.width
+            png = doc[0].get_pixmap(matrix=pymupdf.Matrix(scale, scale)).tobytes("png")
+            shown_w, shown_h = doc[0].rect.width * scale, doc[0].rect.height * scale
+        self._photo = tk.PhotoImage(data=base64.b64encode(png))
+        self.canvas.delete("all")
+        self.canvas.create_image(0, 0, image=self._photo, anchor="nw")
+        self.canvas.configure(scrollregion=(0, 0, shown_w, shown_h))
+        if self.marked is not None:
+            f = shown_w / view.width
+            x0, y0, x1, y1 = (v * f for v in self.marked)
+            self.canvas.create_rectangle(x0 - 3, y0 - 3, x1 + 3, y1 + 3, outline="#e00000", width=3)
+            self.canvas.yview_moveto(max(0.0, (y0 - 80) / max(shown_h, 1)))
+
+    # --- Prüfen ---------------------------------------------------------------------------------
+
+    def _cursor(self) -> int:
+        return len(self.text.get("1.0", tk.INSERT))
+
+    def follow_cursor(self) -> None:
+        """Die Zeile, in der das Wort unter dem Cursor steht, im Seitenbild zeigen."""
+        text = self.content()
+        pos = self._cursor()
+        word_match = None
+        for m in re.finditer(r"[^\W_][\w'’\-]*", text):
+            if m.start() <= pos <= m.end():
+                word_match = m
+                break
+        if word_match is None:
+            return
+        self._show_location(text, word_match.start(), word_match.end())
+
+    def _show_location(self, text: str, start: int, end: int) -> None:
+        found = locate(self.views, text[start:end], text[max(0, start - 40):end + 40], self.page)
+        if found is not None:
+            page, line = found
+            x0, y0, x1, y1, _ = self.views[page].lines[line]
+            self.show_page(page, (x0, y0, x1, y1))
+
+    def jump(self, direction: int) -> None:
+        """Zum nächsten (1) oder vorigen (−1) markierten Wort springen, es auswählen und im Bild zeigen."""
+        if self._pending is not None:
+            self.refresh()
+        if not self.problems:
+            return
+        pos = self._cursor()
+        if direction > 0:
+            target = next((p for p in self.problems if p[0] > pos), self.problems[0])
+        else:
+            target = next((p for p in reversed(self.problems) if p[0] < pos - 1), self.problems[-1])
+        start, end, _ = target
+        self.text.tag_remove("current", "1.0", tk.END)
+        self.text.tag_remove(tk.SEL, "1.0", tk.END)
+        self.text.tag_add(tk.SEL, f"1.0+{start}c", f"1.0+{end}c")
+        self.text.mark_set(tk.INSERT, f"1.0+{start}c")
+        self.text.see(f"1.0+{start}c")
+        self.text.focus_set()
+        self._show_location(self.content(), start, end)
+
+    def _word_at_cursor(self) -> str:
+        try:
+            selected = self.text.get(tk.SEL_FIRST, tk.SEL_LAST).strip()
+        except tk.TclError:
+            selected = ""
+        if selected:
+            return selected
+        pos = self._cursor()
+        for start, end, word in self.problems:
+            if start <= pos <= end:
+                return word
+        return ""
+
+    def add_word(self) -> None:
+        """Das markierte Wort unter dem Cursor (oder die Auswahl) ins eigene Wörterbuch: es gilt künftig als bekannt."""
+        word = self._word_at_cursor()
+        if not word:
+            messagebox.showinfo("Ins Wörterbuch", "Bitte zuerst ein markiertes Wort anklicken oder auswählen.", parent=self)
+            return
+        for part in re.split(r"[-‐\s]+", word):
+            if part and not self.checker.is_known(part):
+                add_user_word(part)
+                self.checker.extra.add(part.lower())
+        self.refresh()
+
+    def replace_all(self) -> None:
+        """Ein Wort im ganzen Text ersetzen (nur ganze Wörter): ein Lesefehler wiederholt sich oft."""
+        old = simpledialog.askstring("Überall ersetzen", "Wort:", initialvalue=self._word_at_cursor(), parent=self)
+        if not old:
+            return
+        new = simpledialog.askstring("Überall ersetzen", f"„{old}“ ersetzen durch:", initialvalue=old, parent=self)
+        if new is None:
+            return
+        text = self.content()
+        pattern = re.compile(rf"(?<![\w]){re.escape(old)}(?![\w])")
+        changed, count = pattern.subn(new, text)
+        if count:
+            top = self.text.yview()[0]
+            self.text.delete("1.0", tk.END)
+            self.text.insert("1.0", changed)
+            self.text.yview_moveto(top)
+            self.refresh()
+        messagebox.showinfo("Überall ersetzen", f"{count} Stelle(n) ersetzt.", parent=self)

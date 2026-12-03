@@ -32,6 +32,15 @@ log = logging.getLogger(__name__)
 POLL_MS = 100
 
 
+class ReviewRequested(Exception):
+    """Die Texterkennung ist fertig: der Lauf endet hier, das Ergebnis geht in die Prüfansicht (übersetzt wird erst danach,
+    mit „Übersetzen“ im OCR-Dialog)."""
+
+    def __init__(self, result, images: ImageCollector, path: str):
+        super().__init__("Texterkennung fertig")
+        self.result, self.images, self.path = result, images, path
+
+
 class TranslatorApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -410,6 +419,9 @@ class TranslatorApp:
             self._emit("done", "Übersetzung abgeschlossen.")
         except Cancelled:
             self._emit("done", "Abgebrochen.")
+        except ReviewRequested as review:
+            self._emit("ocr_review", review.result, review.images, review.path)
+            self._emit("done", "Texterkennung fertig – bitte im OCR-Fenster prüfen und dann „Übersetzen“.")
         except Exception as exc:
             log.exception("Pipeline-Fehler")
             self._emit("error", str(exc))
@@ -469,6 +481,7 @@ class TranslatorApp:
         return text
 
     def _run_ocr(self, path: str, config: Config) -> str:
+        """Erkennt das Dokument und beendet den Lauf mit dem Prüfschritt (`ReviewRequested`); liefert nie Text zurück."""
         options = ocr_options(config)
         if not options.languages:
             raise ValueError("Für die Texterkennung fehlt eine Sprachdatei: Knopf „Texterkennung (OCR)…“ → „Fehlende Sprachen laden“.")
@@ -482,7 +495,7 @@ class TranslatorApp:
             raise ValueError(str(exc)) from exc
         if result.language and result.language != config.lang_source:
             self._emit("language", result.language)
-        return result.text
+        raise ReviewRequested(result, self.images, path)  # erst prüfen, dann übersetzen
 
     def _ask(self, question: str) -> bool:
         """Ja/Nein-Frage aus dem Worker; blockiert, bis der Benutzer geantwortet hat."""
@@ -519,6 +532,10 @@ class TranslatorApp:
 
     def _on_status(self, text: str) -> None:
         self.status.set(text)
+
+    def _on_ocr_review(self, result, images: ImageCollector, path: str) -> None:
+        """Prüfschritt nach der Texterkennung im Übersetzungslauf: Ergebnis im OCR-Fenster, „Übersetzen“ geht dort weiter."""
+        OcrDialog(self.root, self.config, on_translate=self.translate_text, result=result, images=images, source=Path(path))
 
     def _on_ask(self, question: str, reply: queue.Queue) -> None:
         reply.put(messagebox.askyesno("Texterkennung", question))
