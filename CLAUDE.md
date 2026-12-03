@@ -170,7 +170,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
 set PYTHONPATH=. && python -m unittest discover -s tests      # 242 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
-powershell -File scriptsuild_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
+powershell -File scripts/build_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
@@ -178,7 +178,23 @@ Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ./gradlew connectedDebugAndroidTest    # 255 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 
+## Stand und Übergabe (03.12.2026)
+- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün: Python 242, Android-JVM 234, Gerätetests 252 (3 übersprungen: echte Scans/Fotos
+  nur mit Dateien in `/data/local/tmp`), Chat-Kern 593.
+- Letzte Arbeiten (01.–03.12.): OCR in allen drei Fassungen (Desktop, Translator-App, Karte Translate im Chat), Fotos aufrichten (Lage/Schräglage,
+  Nachbarseiten-Streifen), Prüfschritt nach der OCR (Seitenbild, Qualität, unbekannte Wörter, Korrektur); Anrede du/Sie; EPUB-Manifest; Spracherkennung.
+  Details stehen oben unter **Entscheidungen** (Abschnitte OCR, Anrede, EPUB, Originalsprache).
+- Installiert: OnePlus 15 (`3B15CW00TA200000`) hat beide Apps mit Prüfschritt (03.12. 01:57); das Galaxy S21 (`R5CRB32BJ8V`) noch einen Stand **ohne OCR**.
+  Nur auf ausdrücklichen Wunsch auf echte Geräte installieren, immer `adb -s <Seriennummer>`.
+- Testdaten (gitignored, Buchinhalt): `scantest1.pdf`, `scantest2.pdf`, `2026-12-02 Scantest/` (9 Buchfotos plus das MD-Ergebnis des Benutzers vom Handy).
+- Werkzeug: Kotlin/Python-Dateien mit mehrzeiligen Änderungen über kleine Python-Patch-Skripte (Write-Werkzeug) ändern, nicht per Bash-Heredoc
+  (Git Bash verändert `\n`); `adb push` unter Git Bash mit `MSYS_NO_PATHCONV=1`.
+
 ## Offene Aufgaben (Reihenfolge)
+0. **OCR-Prüfschritt am Handy ausprobieren** (vom Benutzer als Nächstes zu tun): Auf dem OnePlus einmal „Fehlende Sprachen laden“ (lädt die Wörterlisten
+   `words_<code>.txt`), dann den Fotoordner `2026-12-02 Scantest` erkennen: Qualität, Seitenbild mit Rahmen, Korrekturkarte, Tastatur, „Ins Wörterbuch“.
+   Ebenfalls am Gerät ungeprüft: Rückfrage „Dokument ohne Text → erkennen?“ im Übersetzungslauf, Tempo/Speicher bei langen PDFs (300 dpi ≈ 35 MB je Seite).
+   Die OCR der Chat-App lief noch nie auf einem Gerät (nur kompiliert, arm64-only, kein Emulator).
 1. **BOS prüfen**: `python scripts/check_server.py` (LM Studio läuft, Token nötig). Ergibt, ob `gemma_prompt()` ein
    `<bos>` braucht. Ergebnis hier festhalten und Prompt ggf. anpassen. Zugleich erste echte Probeübersetzung beurteilen.
 2. **Kontext-Strategie am echten Modell prüfen** (umgesetzt, aber nur mit Fake-Client getestet): Folgt TranslateGemma dem
@@ -201,8 +217,23 @@ Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
    `LLMError.transient` + `TranslationPipeline(on_retry=...)` (Wiederholung 3/10/30 s), `translate(..., initial_context=...)`; GUI: Restzeit im Status,
    Knopf „Fortsetzen“ (offene Abschnitte im Speicher, kein Neustart-Fortsetzen wie in der App, Bilder nur als Platzhalter sichtbar).
    Tests: `tests/test_images.py`. Änderungen an der Kernlogik weiter in **beiden** Implementierungen.
+8. **OCR-Qualität bei Fotos:** gewölbte Zeilen am Bundsteg und Perspektive werden nicht entzerrt (Seite 3 von `scantest2.pdf` weitgehend Müll),
+   Buchstaben im Schatten am Bundsteg fehlen. Lösungsansatz offen (Zeilen-Kurven schätzen und Streifen einzeln geraderücken).
+9. **Desktop:** Knopf „Prüfen und reparieren“ (alle Abschnitte, auch alte) und „[PRÜFEN …]“-Marken im Export fehlen noch (gibt es nur in der Android-App).
+   „Umwandeln“ gibt es dagegen nur am Desktop, nicht in den Apps.
+10. **Exe mit OCR** noch nicht gebaut und geprüft: `tessdata/` (Sprachdateien und `words_<code>.txt`) und `ocr_woerter.txt` liegen neben der Exe;
+    numpy muss PyInstaller mitnehmen.
+11. Kleinigkeiten: Bild-Download aus EPUB/DOCX nur im Code abschaltbar (`download=False`), nicht in den Einstellungen; Prompt-Sätze für Pronomen und
+    du/Sie am echten Modell ungeprüft; Spracherkennung nur an Beispielsätzen geprüft; lokaler llama-server (Download, Start) noch nie echt gelaufen.
+
+## Merkliste (vom Benutzer für später gewünscht)
+- **Durchsuchbares PDF** als Exportformat der Texterkennung (Scanbild plus unsichtbare Textebene). Desktop naheliegend über PyMuPDF
+  `Pixmap.pdfocr_tobytes()` (wird in `ocr.py` schon intern benutzt); Android braucht ein Gegenstück (Tesseract4Android kann PDF-Ausgabe, `TessPdfRenderer`).
+  Danach in AI-Chat-MCP nachziehen.
 
 ## Aufbau
 `translator/`: `documents.py` (lesen, Überschriften erkennen, Bilder sammeln) · `chunking.py` · `pipeline.py` (ohne GUI) · `images.py` · `eta.py` · `llm_client.py` ·
 `prompts.py` · `glossary.py` · `exporters.py` (Blöcke → TXT/MD/DOCX/PDF/EPUB) · `config.py` · `gui.py` (Worker-Thread → Queue → GUI;
-Original | Übersetzung nebeneinander, Abschnittsmarken `sec<n>` als Tk-Marks) · `dialogs.py` (Glossar-Editor, Suchen/Ersetzen). Nicht getestet: echte LM-Studio-Antworten und das Aussehen der GUI im Alltag.
+Original | Übersetzung nebeneinander, Abschnittsmarken `sec<n>` als Tk-Marks) · `dialogs.py` (Glossar-Editor, Suchen/Ersetzen, Modelle) · `ocr.py` (Erkennung, Aufrichten, Abbildungen) · `ocr_layout.py` (Zeilen → Fließtext) ·
+`ocr_check.py` (Wörterlisten, Qualität, `locate`) · `ocr_dialog.py` (OCR-Fenster mit Prüfansicht, Umwandeln) · `langdetect.py` · `pronouns.py` · `address.py` ·
+`session.py` · `engine.py`/`catalog.py` (lokaler llama-server). Nicht getestet: echte LM-Studio-Antworten und das Aussehen der GUI im Alltag.
