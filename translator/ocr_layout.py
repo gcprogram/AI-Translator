@@ -63,7 +63,10 @@ class Page:
 
 
 def clean_text(text: str) -> str:
-    return re.sub(r"\s+", " ", text.replace("­", "-")).strip()
+    """Leerraum vereinheitlichen; allein stehende Striche „|“ fallen weg (Seiten- oder Fotorand, den Tesseract als Zeichen liest:
+    „| MINDSET“). Tabellentrenner setzt erst das Layout ein."""
+    words = text.replace("­", "-").split()
+    return " ".join(w for w in words if w.strip("|¦"))
 
 
 def letters(text: str) -> int:
@@ -109,6 +112,7 @@ def _text_hull(lines: list[Line]) -> tuple[float, float] | None:
 def remove_noise(lines: list[Line]) -> list[Line]:
     """Wirft Zeilen weg, die kein Text sind: einzelne Zeichen und Striche (Bundsteg, Schatten, Scannerrand),
     kurze Fetzen außerhalb des Textbereichs."""
+    raw = {id(ln): ln.text for ln in lines}  # mit Strichen: „| az“ ist ein Fetzen vom Rand, auch wenn „|“ beim Säubern wegfällt
     for ln in lines:
         ln.text = clean_text(ln.text)
     hull = _text_hull(lines)
@@ -125,7 +129,7 @@ def remove_noise(lines: list[Line]) -> list[Line]:
             continue
         if not digits_only and len(text) <= 3 and n < 2:
             continue
-        if n <= 3 and any(c in _JUNK for c in text):
+        if n <= 3 and any(c in _JUNK for c in raw[id(ln)]):
             continue  # „| az“, „{ i“: Striche und Klammern von Rändern und Schatten
         if not digits_only and len(text) < 12 and n < 0.5 * len(text.replace(" ", "")):
             continue

@@ -137,6 +137,15 @@ class OcrLayoutTest {
     }
 
     @Test
+    fun borderBarsNextToWordsAreDropped() {
+        assertEquals("MINDSET", OcrLayout.cleanText("|   MINDSET"))
+        assertEquals("MILLIONÄR", OcrLayout.cleanText("MILLIONÄR | ||"))
+        assertEquals("Was bedeutet", OcrLayout.cleanText("Was bedeutet | ¦"))
+        assertEquals("", OcrLayout.cleanText(" | "))
+        assertEquals("a|b", OcrLayout.cleanText("a|b"))
+    }
+
+    @Test
     fun largeLineBecomesHeadingButCurvedPhotoLineDoesNot() {
         val lines = mutableListOf(OcrLine(72.0, 60.0, 200.0, 90.0, "Kapitel Eins"))
         lines += body(listOf(15.0 to "Der Fließtext beginnt hier und ist lang genug, um als solcher zu gelten.",

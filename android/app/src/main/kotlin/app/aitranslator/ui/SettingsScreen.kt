@@ -285,7 +285,8 @@ private fun OcrSettings(state: UiState, vm: MainViewModel) {
         LinearProgressIndicator(progress = { if (downloading.total > 0) downloading.done.toFloat() / downloading.total else 0f }, modifier = Modifier.fillMaxWidth())
         OutlinedButton(onClick = vm::cancelDownload) { Text("Abbrechen") }
     } else {
-        val missing = state.config.ocrLanguages.any { it !in installed }
+        // auch nur fehlende Wörterlisten (Prüfschritt): früher blieb der Knopf dann grau
+        val missing = state.config.ocrLanguages.any { it !in installed } || remember(state.ocrVersion, state.config.ocrLanguages) { vm.ocrWordListsMissing() }
         OutlinedButton(onClick = vm::downloadOcrLanguages, enabled = missing && state.download == null && !state.running) {
             Text("Fehlende Sprachen laden")
         }

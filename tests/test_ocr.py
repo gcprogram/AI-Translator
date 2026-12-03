@@ -9,7 +9,7 @@ from unittest import mock
 
 from translator import ocr
 from translator.images import ImageCollector, image_ids
-from translator.ocr_layout import Line, Page, build_text, follow_order, is_good_line, order_lines, remove_cut_columns, remove_noise
+from translator.ocr_layout import clean_text, Line, Page, build_text, follow_order, is_good_line, order_lines, remove_cut_columns, remove_noise
 
 TESSDATA = Path(__file__).resolve().parent.parent / "tessdata"
 HAS_GERMAN = (TESSDATA / "deu.traineddata").is_file()
@@ -126,6 +126,14 @@ class LayoutTests(unittest.TestCase):
                   Line(300, 300, 330, 312, "| az"), Line(300, 320, 310, 332, "::")]
         kept = [ln.text for ln in remove_noise(lines)]
         self.assertEqual(2, len(kept), kept)
+
+    def test_border_bars_next_to_words_are_dropped(self):
+        # Fotorand als „|“ vor/hinter dem Text (Benutzertest 03.12.: „| MINDSET“, „## MILLIONÄR |“)
+        self.assertEqual("MINDSET", clean_text("|   MINDSET"))
+        self.assertEqual("MILLIONÄR", clean_text("MILLIONÄR | ||"))
+        self.assertEqual("Was bedeutet", clean_text("Was bedeutet | ¦"))
+        self.assertEqual("", clean_text(" | "))
+        self.assertEqual("a|b", clean_text("a|b"))
 
     def test_large_line_becomes_heading_but_curved_photo_line_does_not(self):
         lines = [Line(72, 60, 200, 90, "Kapitel Eins")]

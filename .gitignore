@@ -25,3 +25,5 @@ tessdata/
 scantest*.pdf
 2026-12-02 Scantest/
 ocr_woerter.txt
+Screenshot_*.jpg
+/2026-12-02 Scantest.md

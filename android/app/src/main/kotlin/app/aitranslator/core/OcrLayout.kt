@@ -54,7 +54,9 @@ object OcrLayout {
     const val TABLE_GAP = 2.5
     const val EDGE = 0.12
 
-    fun cleanText(text: String): String = text.replace('­', '-').replace(SPACES, " ").trim()
+    /** Leerraum vereinheitlichen; allein stehende Striche „|“ fallen weg (Seiten- oder Fotorand: „| MINDSET“). */
+    fun cleanText(text: String): String =
+        text.replace('­', '-').split(SPACES).filter { w -> w.isNotEmpty() && w.any { it != '|' && it != '¦' } }.joinToString(" ")
 
     fun letters(text: String): Int = WORD.findAll(text).sumOf { it.value.length }
 
@@ -90,6 +92,7 @@ object OcrLayout {
     }
 
     fun removeNoise(lines: List<OcrLine>): MutableList<OcrLine> {
+        val raw = lines.associateWith { it.text } // mit Strichen: „| az“ ist ein Fetzen vom Rand, auch wenn „|“ beim Säubern wegfällt
         lines.forEach { it.text = cleanText(it.text) }
         val hull = textHull(lines)
         val h = bodyHeight(lines)
@@ -103,7 +106,7 @@ object OcrLayout {
             when {
                 text.isEmpty() || (n == 0 && !digitsOnly) -> continue
                 !digitsOnly && text.length <= 3 && n < 2 -> continue
-                n <= 3 && text.any { it in JUNK } -> continue // „| az“: Striche und Klammern von Rändern und Schatten
+                n <= 3 && raw.getValue(ln).any { it in JUNK } -> continue // „| az“: Striche und Klammern von Rändern und Schatten
                 !digitsOnly && text.length < 12 && n < 0.5 * visible -> continue
                 hull != null && text.length < 15 && (ln.x1 < hull.first - 1.5 * h || ln.x0 > hull.second + 1.5 * h) -> continue
             }

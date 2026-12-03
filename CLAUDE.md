@@ -17,6 +17,8 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   eigenständiges Laden des Modells wurde bewusst verworfen (später ggf. `llama-server` als Unterprozess).
 - Das TranslateGemma-Template ist in `translator/prompts.py::gemma_prompt()` nachgebildet und läuft über
   `/v1/completions` (Roh-Prompt). Die Jinja-Datei (`jinja_template_aus_LM-Studio.txt`, gitignored) ist nur Referenz.
+  **BOS geprüft (03.12., `scripts/check_server.py` gegen LM Studio):** „Hello“ = 2 Prompt-Token, „<bos>Hello“ = 3 → LM Studio ergänzt BOS selbst,
+  der Prompt bleibt **ohne** `<bos>`. Probeübersetzung (Fuchs-Satz) korrekt, `finish_reason=stop`.
 - **Abschnittsgrenzen: keine Überlappung, sondern Kontext.** Abschnitte überlappen nicht; stattdessen wird der Vorgänger
   (letzte Absätze, ca. 1200 Zeichen, Original + Übersetzung) als bereits beantworteter Gesprächszug vor die Anfrage gestellt
   (`prompts.gemma_prompt(context=...)`, `pipeline.build_context`). Es gibt nichts zusammenzufügen, daher auch kein Abzählen
@@ -113,7 +115,15 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Anteil bekannter Wörter (gesamt und je Seite). Wörterlisten: FrequencyWords (hermitdave, Untertitel, CC-BY-SA 4.0), volle Liste, Häufigkeit ≥ 3, als
   `tessdata/words_<code>.txt` (de/en/fr/es; „Fehlende Sprachen laden“ holt sie mit, ca. 10–20 MB Rohdaten); deutsche Komposita werden zerlegt (Fugen-s),
   Glossar und eigenes Wörterbuch zählen als bekannt, Ziffern im Wort und einzelne Buchstaben (außer a/à/e/i/o/u/y, nicht vor Nummern wie „D-53489“) sind
-  verdächtig, Adressen werden übersprungen. An den Fotos: 97 % gesamt, fast alle Markierungen echte Lesefehler. Im Übersetzungslauf endet die OCR mit dem
+  verdächtig, Adressen werden übersprungen. An den Fotos: 97 % gesamt, fast alle Markierungen echte Lesefehler.
+  **Handytest 03.12. (OnePlus) und Folgen:** (a) „Fehlende Sprachen laden“ war grau, wenn nur Wörterlisten fehlten → Listen kamen nie an; jetzt aktiv, und der
+  OCR-Bildschirm hat „Wörterliste laden“ (lädt auch die Liste der erkannten Sprache, Prüfschritt läuft danach sofort neu, `reloadOcrChecker`).
+  (b) Fotorand als Wort „|“ („| MINDSET“, „## MILLIONÄR |“): `clean_text`/`cleanText` werfen allein stehende `|`/`¦` weg; die Fetzen-Regel („| az“) prüft den
+  Rohtext. Tesseract liest denselben Rand manchmal als „I“ („MILLIONÄR I pie“) – das bleibt (könnte echtes „I“ sein). (c) App: nach der Erkennung stehen
+  Datei/Ordner in der Titelleiste; mit offener Tastatur und Korrekturkarte nur noch Bild (Restplatz) und Karte; Seitenbild mit zwei Fingern zoomen,
+  verschieben, Doppeltipp = 3× auf die umrahmte Zeile; neue Zeile rückt bei Zoom in die Mitte. (d) Fehler: nach einer zweiten Erkennung blieb das alte
+  Seitenbild stehen (Compose übersprang `PageImage`, gleiche Seitennummer) → die `PageView` wird übergeben. Alles im Emulator geprüft; im Chat (Karte
+  Translate) nachgezogen, dort zoomt ein Finger nur vergrößert (sonst scrollt die Karte), nur kompiliert. Im Übersetzungslauf endet die OCR mit dem
   Prüfschritt (`gui.ReviewRequested` → OCR-Fenster mit Ergebnis, „Übersetzen“ geht weiter). Ja/zh/ko: keine Liste, keine Markierung.
   **Android (Translator):** `core/OcrCheck.kt` (1:1, Wörterliste als sortiertes Array mit Binärsuche statt Menge: spart Arbeitsspeicher; Tests `OcrCheckTest`),
   `OcrEngine.views` (Vorschau 110 dpi), OCR-Bildschirm: Qualität, Seitenbild mit rotem Zeilenrahmen (Canvas über dem Bild), Markierungen im Textfeld
@@ -168,19 +178,19 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 242 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
+set PYTHONPATH=. && python -m unittest discover -s tests      # 243 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
 powershell -File scripts/build_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 234 JVM-Tests
+./gradlew testDebugUnitTest            # 235 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 255 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 
 ## Stand und Übergabe (03.12.2026)
-- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün: Python 242, Android-JVM 234, Gerätetests 252 (3 übersprungen: echte Scans/Fotos
-  nur mit Dateien in `/data/local/tmp`), Chat-Kern 593.
+- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün: Python 243, Android-JVM 235, Gerätetests 253 (2 übersprungen: echte Scans/Fotos nur mit Dateien in `/data/local/tmp`), Chat-Kern 594.
+- 03.12. abends: Handytest des Prüfschritts ausgewertet und behoben (siehe OCR → „Handytest 03.12.“), BOS geprüft (kein `<bos>` im Prompt).
 - Letzte Arbeiten (01.–03.12.): OCR in allen drei Fassungen (Desktop, Translator-App, Karte Translate im Chat), Fotos aufrichten (Lage/Schräglage,
   Nachbarseiten-Streifen), Prüfschritt nach der OCR (Seitenbild, Qualität, unbekannte Wörter, Korrektur); Anrede du/Sie; EPUB-Manifest; Spracherkennung.
   Details stehen oben unter **Entscheidungen** (Abschnitte OCR, Anrede, EPUB, Originalsprache).
@@ -191,12 +201,11 @@ Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
   (Git Bash verändert `\n`); `adb push` unter Git Bash mit `MSYS_NO_PATHCONV=1`.
 
 ## Offene Aufgaben (Reihenfolge)
-0. **OCR-Prüfschritt am Handy ausprobieren** (vom Benutzer als Nächstes zu tun): Auf dem OnePlus einmal „Fehlende Sprachen laden“ (lädt die Wörterlisten
-   `words_<code>.txt`), dann den Fotoordner `2026-12-02 Scantest` erkennen: Qualität, Seitenbild mit Rahmen, Korrekturkarte, Tastatur, „Ins Wörterbuch“.
+0. **OCR-Prüfschritt am Handy erneut ausprobieren** (neue APK mit den Korrekturen vom 03.12. abends noch **nicht** auf dem OnePlus): Wörterliste laden,
+   Fotoordner erkennen, Qualität, Korrekturkarte mit Tastatur, Fingerzoom, „Ist richtig: ins Wörterbuch“ (steht in der Korrekturkarte).
    Ebenfalls am Gerät ungeprüft: Rückfrage „Dokument ohne Text → erkennen?“ im Übersetzungslauf, Tempo/Speicher bei langen PDFs (300 dpi ≈ 35 MB je Seite).
    Die OCR der Chat-App lief noch nie auf einem Gerät (nur kompiliert, arm64-only, kein Emulator).
-1. **BOS prüfen**: `python scripts/check_server.py` (LM Studio läuft, Token nötig). Ergibt, ob `gemma_prompt()` ein
-   `<bos>` braucht. Ergebnis hier festhalten und Prompt ggf. anpassen. Zugleich erste echte Probeübersetzung beurteilen.
+1. ~~BOS prüfen~~ erledigt 03.12. (kein `<bos>`, siehe Entscheidungen).
 2. **Kontext-Strategie am echten Modell prüfen** (umgesetzt, aber nur mit Fake-Client getestet): Folgt TranslateGemma dem
    Mehr-Zug-Prompt (Vorgänger als Gesprächszug) und dem Glossar-Satz im Anweisungstext, ohne den Kontext mitzuübersetzen?
    Mit/ohne Kontext (Einstellungen) an einem Kapitelübergang vergleichen; Ergebnis hier festhalten.
