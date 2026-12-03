@@ -115,6 +115,12 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Glossar und eigenes Wörterbuch zählen als bekannt, Ziffern im Wort und einzelne Buchstaben (außer a/à/e/i/o/u/y, nicht vor Nummern wie „D-53489“) sind
   verdächtig, Adressen werden übersprungen. An den Fotos: 97 % gesamt, fast alle Markierungen echte Lesefehler. Im Übersetzungslauf endet die OCR mit dem
   Prüfschritt (`gui.ReviewRequested` → OCR-Fenster mit Ergebnis, „Übersetzen“ geht weiter). Ja/zh/ko: keine Liste, keine Markierung.
+  **Android (Translator):** `core/OcrCheck.kt` (1:1, Wörterliste als sortiertes Array mit Binärsuche statt Menge: spart Arbeitsspeicher; Tests `OcrCheckTest`),
+  `OcrEngine.views` (Vorschau 110 dpi), OCR-Bildschirm: Qualität, Seitenbild mit rotem Zeilenrahmen (Canvas über dem Bild), Markierungen im Textfeld
+  (`VisualTransformation`), „◀/▶ Unbekannt“ öffnet eine **Korrekturkarte** (Wort mit Kontext, Feld „Korrektur“ + „Übernehmen“, „Ist richtig: ins Wörterbuch“,
+  „Überspringen“) statt das Textfeld zu fokussieren (die Tastatur verdeckte sonst alles), „Ersetzen…“. Eigene Wörter in `filesDir/tesseract/eigene_woerter.txt`,
+  Listen `filesDir/tesseract/words_<code>.txt` (mit „Fehlende Sprachen laden“). Übersetzungslauf: OCR endet mit `OcrReviewRequested`, die App wechselt in den
+  OCR-Bildschirm (`UiState.ocrReview`). Im Emulator geprüft (Inhaltsverzeichnis-Foto: 96 %, Rahmen, Karte, Wörterbuch).
   **Android-App (Translator):** gleiche Logik in Kotlin: `core/OcrLayout.kt` (1:1 zu `ocr_layout.py`), `core/OcrImage.kt` (Hintergrund, Abbildungen, Lage),
   `core/OcrLanguages.kt`, `ocr/OcrEngine.kt` (**Tesseract4Android 4.9.0 openmp von JitPack**, `TessBaseAPI` + `ResultIterator` RIL_TEXTLINE, Seiten über Androids
   `PdfRenderer`, Bilder über `BitmapFactory` mit A4-Annahme), `ocr/OcrDocuments.kt` (PDF, gemischt: Textseiten über `DocumentReader.readPdfPages` mit PDFBox,
@@ -168,8 +174,8 @@ powershell -File scriptsuild_exe.ps1                              # dist\AI-Tra
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 224 JVM-Tests
-./gradlew connectedDebugAndroidTest    # 231 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
+./gradlew testDebugUnitTest            # 234 JVM-Tests
+./gradlew connectedDebugAndroidTest    # 255 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 ```
 
 ## Offene Aufgaben (Reihenfolge)

@@ -120,6 +120,8 @@ fun TranslatorApp(vm: MainViewModel) {
     }
 
     state.glossaryReview?.let { proposal -> GlossaryReviewDialog(proposal, onDone = vm::confirmGlossaryReview) }
+    // Texterkennung im Übersetzungslauf fertig: zum Prüfen in den OCR-Bildschirm
+    LaunchedEffect(state.ocrReview) { if (state.ocrReview > 0) screen = Screen.OCR }
     state.ocrQuestion?.let { question ->
         AlertDialog(
             onDismissRequest = { vm.answerOcr(false) },

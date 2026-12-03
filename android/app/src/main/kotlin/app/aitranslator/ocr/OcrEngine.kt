@@ -15,6 +15,8 @@ import app.aitranslator.core.OcrLanguages
 import app.aitranslator.core.OcrLayout
 import app.aitranslator.core.OcrLine
 import app.aitranslator.core.OcrPage
+import app.aitranslator.core.PageLine
+import app.aitranslator.core.PageView
 import com.googlecode.tesseract.android.TessBaseAPI
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -159,7 +161,12 @@ class OcrEngine(
     private val keepImages: Boolean = true,
     private val dpi: Int = OCR_DPI,
     private val isCancelled: () -> Boolean = { false },
+    /** Seitenbilder für die Prüfansicht behalten ([views]). */
+    private val previews: Boolean = true,
 ) : Closeable {
+    /** Erkannte Seiten für die Prüfansicht: Vorschaubild (JPEG, aufgerichtet) und Zeilen mit Lage. */
+    val views = mutableListOf<PageView>()
+
     private val codes: List<String> = languages.filter { code ->
         OcrLanguages.byCode(code)?.let { File(dataDir, "tessdata/${it.fileName}").isFile } == true
     }
@@ -303,7 +310,16 @@ class OcrEngine(
         if (figures.isNotEmpty()) {
             lines = lines.filter { ln -> OcrLayout.isGoodLine(ln.text) || figures.none { f -> inside(ln, f) } }
         }
+        if (previews) views += preview(source, rot, lines, width, height)
         return OcrPage((lines + figures).toMutableList(), width, height, ordered = true)
+    }
+
+    /** Kleines Bild der aufgerichteten Seite (JPEG) mit den erkannten Zeilen, für die Prüfansicht. */
+    private fun preview(source: PageSource, rotation: Double, lines: List<OcrLine>, width: Double, height: Double): PageView {
+        val bitmap = source.render(PREVIEW_DPI, rotation)
+        val jpeg = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
+        bitmap.recycle()
+        return PageView(jpeg, width, height, lines.filter { it.text.isNotBlank() }.map { PageLine(it.x0, it.y0, it.x1, it.y1, it.text) })
     }
 
     /** Zeilen, die am Rand des Originalbildes enden (links oder rechts), als abgeschnitten markieren. */
@@ -365,6 +381,7 @@ class OcrEngine(
         const val PROBE_DPI = 150
         const val IMAGE_DPI = 100
         const val MASK_DPI = 36
+        const val PREVIEW_DPI = 110
         const val MIN_DETECT_LETTERS = 150
         const val SKEW_DPI = 100
         const val MIN_SKEW = 0.4
