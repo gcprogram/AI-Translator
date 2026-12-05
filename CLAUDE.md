@@ -186,6 +186,7 @@ Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
 ./gradlew testDebugUnitTest            # 235 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 255 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
+powershell -File scriptsuild_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNative] [-Clean]   # Windows: Debug-APK (nur arm64), optional installieren
 ```
 
 ## Stand und Übergabe (03.12.2026)
@@ -194,14 +195,14 @@ Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 - Letzte Arbeiten (01.–03.12.): OCR in allen drei Fassungen (Desktop, Translator-App, Karte Translate im Chat), Fotos aufrichten (Lage/Schräglage,
   Nachbarseiten-Streifen), Prüfschritt nach der OCR (Seitenbild, Qualität, unbekannte Wörter, Korrektur); Anrede du/Sie; EPUB-Manifest; Spracherkennung.
   Details stehen oben unter **Entscheidungen** (Abschnitte OCR, Anrede, EPUB, Originalsprache).
-- Installiert: OnePlus 15 (`3B15CW00TA200000`) hat beide Apps mit Prüfschritt (03.12. 01:57); das Galaxy S21 (`R5CRB32BJ8V`) noch einen Stand **ohne OCR**.
+- Installiert: OnePlus 15 (`3B15CW00TA200000`) hat beide Apps mit den Korrekturen vom 03.12. abends (05.12.); das Galaxy S21 (`R5CRB32BJ8V`) noch einen Stand **ohne OCR**.
   Nur auf ausdrücklichen Wunsch auf echte Geräte installieren, immer `adb -s <Seriennummer>`.
 - Testdaten (gitignored, Buchinhalt): `scantest1.pdf`, `scantest2.pdf`, `2026-12-02 Scantest/` (9 Buchfotos plus das MD-Ergebnis des Benutzers vom Handy).
 - Werkzeug: Kotlin/Python-Dateien mit mehrzeiligen Änderungen über kleine Python-Patch-Skripte (Write-Werkzeug) ändern, nicht per Bash-Heredoc
   (Git Bash verändert `\n`); `adb push` unter Git Bash mit `MSYS_NO_PATHCONV=1`.
 
 ## Offene Aufgaben (Reihenfolge)
-0. **OCR-Prüfschritt am Handy erneut ausprobieren** (neue APK mit den Korrekturen vom 03.12. abends noch **nicht** auf dem OnePlus): Wörterliste laden,
+0. **OCR-Prüfschritt am Handy erneut ausprobieren** (neue APK mit den Korrekturen vom 03.12. abends seit 05.12. auf dem OnePlus): Wörterliste laden,
    Fotoordner erkennen, Qualität, Korrekturkarte mit Tastatur, Fingerzoom, „Ist richtig: ins Wörterbuch“ (steht in der Korrekturkarte).
    Ebenfalls am Gerät ungeprüft: Rückfrage „Dokument ohne Text → erkennen?“ im Übersetzungslauf, Tempo/Speicher bei langen PDFs (300 dpi ≈ 35 MB je Seite).
    Die OCR der Chat-App lief noch nie auf einem Gerät (nur kompiliert, arm64-only, kein Emulator).
