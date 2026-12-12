@@ -171,7 +171,12 @@ class TranslationPipeline(
     ): Completion {
         val cfg = config
         var completion = retryingOnConnectionErrors {
-            if (cfg.isTranslateGemma) {
+            if (cfg.translateGemmaChat) {
+                backend.chat(
+                    cfg.model, gemmaMessages(text, cfg.langSource, cfg.langTarget, terms, context, cfg.checkPronouns, cfg.address),
+                    maxTokens = MAX_OUTPUT_TOKENS, temperature = temperature, onDelta = onDelta,
+                )
+            } else if (cfg.isTranslateGemma) {
                 backend.complete(
                     cfg.model, gemmaPrompt(text, cfg.langSource, cfg.langTarget, terms, context, cfg.checkPronouns, cfg.address),
                     maxTokens = MAX_OUTPUT_TOKENS, temperature = temperature, stop = GEMMA_STOP, onDelta = onDelta,

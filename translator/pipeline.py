@@ -15,7 +15,7 @@ from .glossary import GLOSSARY_PATH, load_glossary, merge_glossary, missing_term
     relevant_terms, save_glossary
 from .llm_client import LLMClient, LLMError, Completion
 from .pronouns import fix_pronouns
-from .prompts import GEMMA_STOP, Context, chat_messages, chat_system_prompt, gemma_prompt, glossary_request
+from .prompts import GEMMA_STOP, Context, chat_messages, chat_system_prompt, gemma_messages, gemma_prompt, glossary_request
 
 log = logging.getLogger(__name__)
 
@@ -314,6 +314,11 @@ class TranslationPipeline:
         extra = {"on_delta": on_delta} if on_delta is not None else {}
 
         def call() -> Completion:
+            if cfg.translategemma_chat:
+                return self.client.chat(
+                    cfg.model, gemma_messages(text, cfg.lang_source, cfg.lang_target, terms, context, cfg.check_pronouns, cfg.address),
+                    max_tokens=MAX_OUTPUT_TOKENS, temperature=temperature, **extra,
+                )
             if cfg.is_translategemma:
                 return self.client.complete(
                     cfg.model, gemma_prompt(text, cfg.lang_source, cfg.lang_target, terms, context, cfg.check_pronouns, cfg.address),

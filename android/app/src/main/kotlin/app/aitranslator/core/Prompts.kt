@@ -14,6 +14,12 @@ private fun glossaryLines(glossary: Map<String, String>): String =
 private fun gemmaUserTurn(
     text: String, sourceCode: String, targetCode: String, glossary: Map<String, String>, pronouns: Boolean = false,
     address: String = ADDRESS_AUTO,
+): String = "<start_of_turn>user\n${gemmaUserText(text, sourceCode, targetCode, glossary, pronouns, address)}<end_of_turn>\n"
+
+/** Inhalt des Nutzerzugs: Anweisung plus Text (ohne die Zugmarken des Templates). */
+private fun gemmaUserText(
+    text: String, sourceCode: String, targetCode: String, glossary: Map<String, String>, pronouns: Boolean = false,
+    address: String = ADDRESS_AUTO,
 ): String {
     val src = Languages.name(sourceCode)
     val tgt = Languages.name(targetCode)
@@ -22,14 +28,31 @@ private fun gemmaUserTurn(
     val terms = (if (glossary.isNotEmpty()) "Always translate these terms exactly as given: ${glossaryLines(glossary)}. " else "") +
         (if (pronouns) pronounHint(text, sourceCode, targetCode) else "") +
         addressHint(text, sourceCode, targetCode, address)
-    return "<start_of_turn>user\n" +
-        "You are a professional $src ($srcCode) to $tgt ($tgtCode) translator. " +
+    return "You are a professional $src ($srcCode) to $tgt ($tgtCode) translator. " +
         "Your goal is to accurately convey the meaning and nuances of the original $src text " +
         "while adhering to $tgt grammar, vocabulary, and cultural sensitivities.\n" +
         "Produce only the $tgt translation, without any additional explanations or commentary. " +
         "Preserve the Markdown format in the translation. $terms" +
         "Please translate the following Markdown text from $src into $tgt:\n\n\n" +
-        "${text.trim()}<end_of_turn>\n"
+        text.trim()
+}
+
+/**
+ * Dieselbe Anweisung als Chat-Nachrichten für Server, die das Template des Modells selbst anwenden (Ollama, auch hinter dem llm-server):
+ * der Roh-Prompt von [gemmaPrompt] würde dort ein zweites Mal in Zugmarken verpackt. LM Studio braucht den Roh-Prompt.
+ */
+fun gemmaMessages(
+    text: String, sourceCode: String, targetCode: String,
+    glossary: Map<String, String> = emptyMap(), context: Context? = null, pronouns: Boolean = false,
+    address: String = ADDRESS_AUTO,
+): List<ChatMessage> {
+    val messages = mutableListOf<ChatMessage>()
+    if (context != null) {
+        messages += ChatMessage("user", gemmaUserText(context.first, sourceCode, targetCode, glossary, pronouns, address))
+        messages += ChatMessage("assistant", context.second.trim())
+    }
+    messages += ChatMessage("user", gemmaUserText(text, sourceCode, targetCode, glossary, pronouns, address))
+    return messages
 }
 
 /**

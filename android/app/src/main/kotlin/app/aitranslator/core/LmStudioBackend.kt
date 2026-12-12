@@ -20,6 +20,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -28,6 +29,11 @@ import okhttp3.Response
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+
+private val NEW_QWEN = Regex("qwen-?(3\\.\\d|[4-9])")
+
+/** Qwen3.5 und neuer: das Nachdenken ist eingeschaltet, kostet bei der Übersetzung nur Zeit und Token und lässt sich nur über `chat_template_kwargs` abschalten. */
+internal fun thinkingSwitch(model: String): Boolean = NEW_QWEN.containsMatchIn(model.lowercase())
 
 /** HTTP-Client für LM Studio bzw. jeden OpenAI-kompatiblen Server. */
 class LmStudioBackend(
@@ -143,6 +149,8 @@ class LmStudioBackend(
             put("max_tokens", maxTokens)
             put("temperature", temperature)
             put("stream", onDelta != null)
+            // Qwen3.5 und neuer (z. B. über den llm-server): Nachdenken nur über chat_template_kwargs abschaltbar, "/no_think" wird ignoriert.
+            if (thinkingSwitch(model)) putJsonObject("chat_template_kwargs") { put("enable_thinking", false) }
         }
         return if (onDelta != null) {
             stream("/v1/chat/completions", payload, { it["delta"]?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull }, onDelta)

@@ -84,6 +84,13 @@ class Config:
     def is_translategemma(self) -> bool:
         return "translategemma" in self.active_model.lower()
 
+    @property
+    def translategemma_chat(self) -> bool:
+        """TranslateGemma über die Chat-Schnittstelle statt mit dem Roh-Prompt: Ollama (Namen mit Tag wie `translategemma:12b`
+        oder `hf.co/...`, auch hinter dem llm-server) wendet das Template selbst an; LM Studio (`google.translategemma-4b-it`) nicht."""
+        model = self.active_model.lower()
+        return self.is_translategemma and not self.is_local and (":" in model or model.startswith("hf.co/"))
+
     def sanitize(self) -> "Config":
         self.server_url = normalize_server_url(self.server_url)
         self.backend = BACKEND_LOCAL if self.backend == BACKEND_LOCAL else BACKEND_SERVER

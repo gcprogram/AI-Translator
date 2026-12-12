@@ -3,10 +3,17 @@ nie als Text zurückgegeben (sonst landet eine Fehlermeldung als 'Übersetzung' 
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Callable
 
 import requests
+
+
+def thinking_switch(model: str) -> bool:
+    """Qwen3.5 und neuer (z. B. über den llm-server): das Nachdenken ist eingeschaltet, kostet bei der Übersetzung nur Zeit und Token
+    und lässt sich nur über `chat_template_kwargs` abschalten ("/no_think" wird ignoriert)."""
+    return bool(re.search(r"qwen-?(3\.\d|[4-9])", model.lower()))
 
 
 class LLMError(Exception):
@@ -141,6 +148,8 @@ class LLMClient:
              timeout: float = 300, on_delta: Callable[[str], None] | None = None) -> Completion:
         payload = {"model": model, "messages": messages, "max_tokens": max_tokens,
                    "temperature": temperature, "stream": on_delta is not None}
+        if thinking_switch(model):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         if on_delta is not None:
             return self._stream("/v1/chat/completions", payload, timeout,
                                 lambda c: (c.get("delta") or {}).get("content"), on_delta)

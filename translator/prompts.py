@@ -15,8 +15,9 @@ def _glossary_lines(glossary: dict[str, str]) -> str:
     return "; ".join(f"{term} = {translation}" for term, translation in sorted(glossary.items()))
 
 
-def _gemma_user_turn(text: str, source_code: str, target_code: str, glossary: dict[str, str], pronouns: bool = False,
+def _gemma_user_text(text: str, source_code: str, target_code: str, glossary: dict[str, str], pronouns: bool = False,
                      address: str = ADDRESS_AUTO) -> str:
+    """Inhalt des Nutzerzugs: Anweisung plus Text (ohne die Zugmarken des Templates)."""
     src, tgt = language_name(source_code), language_name(target_code)
     src_code, tgt_code = normalize_code(source_code), normalize_code(target_code)
     terms = f"Always translate these terms exactly as given: {_glossary_lines(glossary)}. " if glossary else ""
@@ -24,15 +25,32 @@ def _gemma_user_turn(text: str, source_code: str, target_code: str, glossary: di
         terms += pronoun_hint(text, source_code, target_code)
     terms += address_hint(text, source_code, target_code, address)
     return (
-        f"<start_of_turn>user\n"
         f"You are a professional {src} ({src_code}) to {tgt} ({tgt_code}) translator. "
         f"Your goal is to accurately convey the meaning and nuances of the original {src} text "
         f"while adhering to {tgt} grammar, vocabulary, and cultural sensitivities.\n"
         f"Produce only the {tgt} translation, without any additional explanations or commentary. "
         f"Preserve the Markdown format in the translation. {terms}"
         f"Please translate the following Markdown text from {src} into {tgt}:\n\n\n"
-        f"{text.strip()}<end_of_turn>\n"
+        f"{text.strip()}"
     )
+
+
+def _gemma_user_turn(text: str, source_code: str, target_code: str, glossary: dict[str, str], pronouns: bool = False,
+                     address: str = ADDRESS_AUTO) -> str:
+    return f"<start_of_turn>user\n{_gemma_user_text(text, source_code, target_code, glossary, pronouns, address)}<end_of_turn>\n"
+
+
+def gemma_messages(text: str, source_code: str, target_code: str,
+                   glossary: dict[str, str] | None = None, context: Context | None = None, pronouns: bool = False,
+                   address: str = ADDRESS_AUTO) -> list[dict[str, str]]:
+    """Dieselbe Anweisung als Chat-Nachrichten für Server, die das Template des Modells selbst anwenden (Ollama, auch hinter dem
+    llm-server): der Roh-Prompt von gemma_prompt würde dort ein zweites Mal in Zugmarken verpackt. LM Studio braucht den Roh-Prompt."""
+    glossary = glossary or {}
+    messages: list[dict[str, str]] = []
+    if context:
+        messages += [{"role": "user", "content": _gemma_user_text(context[0], source_code, target_code, glossary, pronouns, address)},
+                     {"role": "assistant", "content": context[1].strip()}]
+    return messages + [{"role": "user", "content": _gemma_user_text(text, source_code, target_code, glossary, pronouns, address)}]
 
 
 def gemma_prompt(text: str, source_code: str, target_code: str,
