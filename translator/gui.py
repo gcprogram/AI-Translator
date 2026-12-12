@@ -410,7 +410,7 @@ class TranslatorApp:
         self.events.put((kind, *payload))
 
     def _make_pipeline(self, config: Config) -> TranslationPipeline:
-        return TranslationPipeline(LLMClient(config.base_url, config.api_key), config,
+        return TranslationPipeline(LLMClient(config.base_url, config.api_key, config.ca_cert), config,
                                    on_retry=lambda attempt, reason: self._emit("retry", attempt, reason))
 
     def _guarded(self, work, *args) -> None:
@@ -438,7 +438,7 @@ class TranslatorApp:
         if not config.local_model or not path.is_file():
             raise ValueError(f"Das lokale Modell „{config.local_model}“ fehlt. Einstellungen → „Modelle herunterladen…“.")
         url = self.local.ensure(exe, path, self.cancel, on_status=lambda text: self._emit("status", text))
-        return dataclasses.replace(config, server_url=url, model=config.local_model, api_key="")
+        return dataclasses.replace(config, server_url=url, model=config.local_model, api_key="", ca_cert="")
 
     def _load_and_translate(self, path: str | None, config: Config, text: str | None = None) -> None:
         config = self._prepare(config)
@@ -727,13 +727,18 @@ class TranslatorApp:
         server.columnconfigure(1, weight=1)
         url = ttk.Entry(server, width=44); url.insert(0, cfg.server_url)
         key = ttk.Entry(server, show="*"); key.insert(0, cfg.api_key)
+        ca = ttk.Entry(server); ca.insert(0, cfg.ca_cert)
         model = self.model_combo = ttk.Combobox(server, values=cfg.models)
         model.set(cfg.model)
         row(server, "Adresse (URL):", 0, url)
         ttk.Label(server, text="z. B. http://192.168.0.10:1234 – Port und /v1 sind egal", foreground="gray").grid(row=1, column=1, sticky="w", padx=10)
         row(server, "API-Schlüssel:", 2, key)
-        row(server, "Modell:", 3, model)
-        ttk.Button(server, text="Modelle vom Server laden", command=lambda: load_models()).grid(row=4, column=1, sticky="w", padx=10, pady=5)
+        row(server, "CA-Zertifikat (https):", 3, ca)
+        ttk.Button(server, text="Datei …", command=lambda: pick_ca()).grid(row=3, column=2, padx=(0, 10))
+        ttk.Label(server, text="nur für einen eigenen https-Server: llm-ca.crt (llm-server, ./llm.sh cert)", foreground="gray").grid(
+            row=4, column=1, sticky="w", padx=10)
+        row(server, "Modell:", 5, model)
+        ttk.Button(server, text="Modelle vom Server laden", command=lambda: load_models()).grid(row=6, column=1, sticky="w", padx=10, pady=5)
 
         # --- Lokal ---
         local = ttk.Frame(win)
@@ -786,8 +791,15 @@ class TranslatorApp:
         row(common, "Texterkennung:", 6, mixed)
         row(common, "Prompt (nicht TranslateGemma):", 7, prompt)
 
+        def pick_ca() -> None:
+            path = filedialog.askopenfilename(parent=win, title="CA-Zertifikat des Servers",
+                                              filetypes=[("Zertifikat", "*.crt *.pem *.cer"), ("Alle Dateien", "*.*")])
+            if path:
+                ca.delete(0, tk.END)
+                ca.insert(0, path)
+
         def load_models() -> None:
-            client = LLMClient(normalize_server_url(url.get()), key.get())
+            client = LLMClient(normalize_server_url(url.get()), key.get(), ca.get().strip())
 
             def work() -> None:
                 try:
@@ -809,6 +821,7 @@ class TranslatorApp:
                 return
             cfg.backend, cfg.local_model = backend.get(), local_model.get()
             cfg.server_url, cfg.api_key = url.get(), key.get()
+            cfg.ca_cert = ca.get().strip()
             cfg.model, cfg.max_chunk_chars = model.get().strip(), chars
             cfg.stream, cfg.use_context, cfg.check_pronouns = stream.get(), use_context.get(), check_pronouns.get()
             cfg.detect_language = detect_language.get()

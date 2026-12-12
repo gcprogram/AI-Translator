@@ -58,6 +58,7 @@ import app.aitranslator.core.BACKEND_LMSTUDIO
 import app.aitranslator.core.MAX_CHUNK_CHARS
 import app.aitranslator.core.MIN_CHUNK_CHARS
 import app.aitranslator.core.ModelCatalog
+import app.aitranslator.core.OwnCa
 import java.io.File
 import app.aitranslator.ondevice.OnDeviceBackend
 
@@ -67,6 +68,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
     val config = state.config
     var serverUrl by remember { mutableStateOf(config.serverUrl) }
     var apiKey by remember { mutableStateOf(config.apiKey) }
+    var caPem by remember { mutableStateOf(config.caPem) }
     var model by remember { mutableStateOf(config.model) }
     var chunk by remember { mutableStateOf(config.maxChunkChars.toString()) }
     var stream by remember { mutableStateOf(config.stream) }
@@ -82,6 +84,15 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
     var deviceUri by remember { mutableStateOf(config.deviceModelUri) }
     var deviceName by remember { mutableStateOf(config.deviceModelName) }
     val context = LocalContext.current
+    val caPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readNBytes(64 * 1024).toString(Charsets.UTF_8) }
+            }.getOrNull().orEmpty()
+            if (OwnCa.parse(text).isEmpty()) vm.showMessage("Das ist kein Zertifikat. Gebraucht wird llm-ca.crt vom Server (./llm.sh cert).")
+            else caPem = text.trim()
+        }
+    }
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             // Dauerhaften Lesezugriff merken: die Datei wird nicht kopiert, sondern bei jedem Start direkt gelesen
@@ -115,7 +126,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
         vm.saveConfig(
             vm.state.value.config.copy(
                 backend = backend, deviceModelUri = deviceUri, deviceModelName = deviceName,
-                serverUrl = serverUrl, apiKey = apiKey, model = model.trim(), maxChunkChars = chars,
+                serverUrl = serverUrl, apiKey = apiKey, caPem = caPem.trim(), model = model.trim(), maxChunkChars = chars,
                 stream = stream, useContext = useContext, checkPronouns = checkPronouns, address = address, detectLanguage = detectLanguage, translationPrompt = prompt,
                 ocrMixed = ocrMixed, ocrKeepImages = ocrKeepImages,
             ),
@@ -149,6 +160,17 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
                 apiKey, { apiKey = it }, label = { Text("API-Schlüssel (LM Studio: Developer-Einstellungen)") }, singleLine = true,
                 visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
             )
+            // Eigener https-Server (llm-server): seine Zertifizierungsstelle, nur für diese App; Fingerabdruck zum Vergleichen mit ./llm.sh cert
+            val caInfo = OwnCa.describe(caPem)
+            Text(
+                if (caInfo == null) "CA-Zertifikat: keins (Zertifikate des Systems). Für einen eigenen https-Server llm-ca.crt wählen."
+                else "CA-Zertifikat:\n$caInfo",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { caPicker.launch(arrayOf("*/*")) }) { Text("CA-Datei wählen…") }
+                if (caInfo != null) OutlinedButton(onClick = { caPem = "" }) { Text("Entfernen") }
+            }
             // Reine Auswahl mit Pfeil im Feld (keine Tastatur); die Liste kommt über "Modelle laden"
             ExposedDropdownMenuBox(
                 expanded = modelMenu,
@@ -170,7 +192,7 @@ fun SettingsScreen(state: UiState, vm: MainViewModel, snackbar: SnackbarHostStat
                     }
                 }
             }
-            OutlinedButton(onClick = { vm.loadModels(serverUrl, apiKey) }, enabled = !state.modelsLoading) {
+            OutlinedButton(onClick = { vm.loadModels(serverUrl, apiKey, caPem) }, enabled = !state.modelsLoading) {
                 Text(if (state.modelsLoading) "Lade…" else "Modelle laden")
             }
             } else {

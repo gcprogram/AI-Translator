@@ -35,6 +35,9 @@ private val NEW_QWEN = Regex("qwen-?(3\\.\\d|[4-9])")
 /** Qwen3.5 und neuer: das Nachdenken ist eingeschaltet, kostet bei der Übersetzung nur Zeit und Token und lässt sich nur über `chat_template_kwargs` abschalten. */
 internal fun thinkingSwitch(model: String): Boolean = NEW_QWEN.containsMatchIn(model.lowercase())
 
+/** HTTP-Client für den Server: bei eingetragener eigener CA (llm-ca.crt) vertraut er nur ihr, sonst den Zertifikaten des Systems. */
+fun serverClient(caPem: String): OkHttpClient = OwnCa.apply(OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS), caPem).build()
+
 /** HTTP-Client für LM Studio bzw. jeden OpenAI-kompatiblen Server. */
 class LmStudioBackend(
     baseUrl: String,
@@ -80,6 +83,8 @@ class LmStudioBackend(
                         throw LlmException("Zeitüberschreitung bei ${request.url}", e, transient = true)
                     } catch (e: IOException) {
                         ensureActive()
+                        // Zertifikatsproblem: ein neuer Versuch hilft nicht (transient = false)
+                        OwnCa.explain(e, request.url.toString())?.let { throw LlmException(it, e) }
                         throw LlmException("Server nicht erreichbar (${request.url}): ${e.message}", e, transient = true)
                     }
                     response.use {

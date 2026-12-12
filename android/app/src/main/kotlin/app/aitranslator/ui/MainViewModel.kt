@@ -14,6 +14,7 @@ import app.aitranslator.core.ModelEntry
 import app.aitranslator.core.checkFreeSpace
 import app.aitranslator.core.downloadFile
 import app.aitranslator.core.normalizeServerUrl
+import app.aitranslator.core.serverClient
 import app.aitranslator.TranslationService
 import app.aitranslator.core.CONNECTION_RETRY_DELAYS_MS
 import app.aitranslator.core.Config
@@ -186,11 +187,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLanguages(source: String, target: String) = saveConfig(_state.value.config.copy(langSource = source, langTarget = target))
 
-    fun loadModels(url: String, apiKey: String) {
+    fun loadModels(url: String, apiKey: String, caPem: String = "") {
         _state.update { it.copy(modelsLoading = true, status = "Lade Modellliste…") }
         viewModelScope.launch {
             try {
-                val models = LmStudioBackend(normalizeServerUrl(url), apiKey).listModels()
+                val models = LmStudioBackend(normalizeServerUrl(url), apiKey, serverClient(caPem)).listModels()
                 val current = _state.value.config
                 saveConfig(current.copy(models = models, model = current.model.ifEmpty { models.firstOrNull().orEmpty() }))
                 _state.update { it.copy(status = "${models.size} Modelle geladen") }
@@ -293,7 +294,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Neue Pipeline; bei einer Verbindungsstörung wird der halb angezeigte Text des Abschnitts zurückgesetzt. */
     private fun newPipeline(config: Config) = TranslationPipeline(
         if (config.isOnDevice) OnDeviceBackend(getApplication(), Uri.parse(config.deviceModelUri))
-        else LmStudioBackend(config.baseUrl, config.apiKey),
+        else LmStudioBackend(config.baseUrl, config.apiKey, serverClient(config.caPem)),
         config,
         onRetry = { attempt, reason ->
             _state.update { s ->

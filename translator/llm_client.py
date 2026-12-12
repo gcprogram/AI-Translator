@@ -3,9 +3,11 @@ nie als Text zurückgegeben (sonst landet eine Fehlermeldung als 'Übersetzung' 
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from typing import Callable
+from urllib.parse import urlparse
 
 import requests
 
@@ -14,6 +16,23 @@ def thinking_switch(model: str) -> bool:
     """Qwen3.5 und neuer (z. B. über den llm-server): das Nachdenken ist eingeschaltet, kostet bei der Übersetzung nur Zeit und Token
     und lässt sich nur über `chat_template_kwargs` abschalten ("/no_think" wird ignoriert)."""
     return bool(re.search(r"qwen-?(3\.\d|[4-9])", model.lower()))
+
+
+def tls_message(exc: BaseException, url: str) -> str | None:
+    """Verständliche Meldung, wenn die Ursache ein Zertifikatsproblem ist (sonst None)."""
+    text = str(exc)
+    if "CERTIFICATE_VERIFY_FAILED" not in text and not isinstance(exc, requests.exceptions.SSLError):
+        return None
+    host = urlparse(url).hostname or url
+    if "IP address mismatch" in text or "Hostname mismatch" in text or "doesn't match" in text:
+        return (f"Das Zertifikat des Servers gilt nicht für {host}. Hat sich die IP des Servers geändert? "
+                "Auf dem Server './llm.sh cert' ausführen; die CA-Datei hier bleibt gültig.")
+    if "has expired" in text or "not yet valid" in text:
+        return "Das Zertifikat des Servers ist abgelaufen (oder die Uhr stimmt nicht). Auf dem Server './llm.sh cert' ausführen."
+    if "WRONG_VERSION_NUMBER" in text or "record layer failure" in text:
+        return f"{host} spricht kein TLS (alter Stand?). Adresse mit http:// versuchen oder den Server aktualisieren."
+    return (f"Dem Zertifikat von {host} wird nicht vertraut. In den Einstellungen die CA-Datei des Servers "
+            "(llm-ca.crt, './llm.sh cert') eintragen.")
 
 
 class LLMError(Exception):
@@ -34,10 +53,25 @@ class Completion:
 
 
 class LLMClient:
-    def __init__(self, base_url: str, api_key: str = ""):
+    def __init__(self, base_url: str, api_key: str = "", ca_cert: str = ""):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
+        self.ca_cert = (ca_cert or "").strip()
         self._session = requests.Session()
+
+    def _verify(self) -> bool | str:
+        """requests: Pfad der eigenen CA, sonst die Zertifikate des Systems (certifi)."""
+        if not self.ca_cert:
+            return True
+        path = os.path.expanduser(self.ca_cert)
+        if not os.path.isfile(path):
+            raise LLMError(f"CA-Datei nicht gefunden: {self.ca_cert}")
+        return path
+
+    def _unreachable(self, url: str, exc: requests.RequestException) -> LLMError:
+        """Zertifikatsprobleme sind nicht vorübergehend (ein neuer Versuch ändert nichts), alles andere schon."""
+        message = tls_message(exc, url)
+        return LLMError(message, transient=False) if message else LLMError(f"Server nicht erreichbar ({url}): {exc}", transient=True)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -48,11 +82,11 @@ class LLMClient:
     def _request(self, method: str, path: str, timeout: float, **kwargs) -> dict:
         url = f"{self.base_url}{path}"
         try:
-            response = self._session.request(method, url, headers=self._headers(), timeout=timeout, **kwargs)
+            response = self._session.request(method, url, headers=self._headers(), timeout=timeout, verify=self._verify(), **kwargs)
         except requests.Timeout as exc:
             raise LLMError(f"Zeitüberschreitung bei {url}", transient=True) from exc
         except requests.RequestException as exc:
-            raise LLMError(f"Server nicht erreichbar ({url}): {exc}", transient=True) from exc
+            raise self._unreachable(url, exc) from exc
         if response.status_code == 401:
             raise LLMError("Nicht autorisiert - API-Schlüssel prüfen.")
         if response.status_code != 200:
@@ -94,11 +128,12 @@ class LLMClient:
         Abbrechen), wird die Verbindung geschlossen und die Ausnahme weitergereicht."""
         url = f"{self.base_url}{path}"
         try:
-            response = self._session.post(url, headers=self._headers(), json=payload, timeout=timeout, stream=True)
+            response = self._session.post(url, headers=self._headers(), json=payload, timeout=timeout, stream=True,
+                                          verify=self._verify())
         except requests.Timeout as exc:
             raise LLMError(f"Zeitüberschreitung bei {url}", transient=True) from exc
         except requests.RequestException as exc:
-            raise LLMError(f"Server nicht erreichbar ({url}): {exc}", transient=True) from exc
+            raise self._unreachable(url, exc) from exc
         with response:
             if response.status_code == 401:
                 raise LLMError("Nicht autorisiert - API-Schlüssel prüfen.")

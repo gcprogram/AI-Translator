@@ -39,6 +39,8 @@ data class Config(
     val ip: String = "",
     val port: String = "",
     val apiKey: String = "",
+    /** Eigene Zertifizierungsstelle (PEM-Text, llm-ca.crt des llm-server) für einen Server mit selbst ausgestelltem Zertifikat; leer = Zertifikate des Systems. */
+    val caPem: String = "",
     val model: String = "",
     val models: List<String> = emptyList(),
     val langSource: String = "en",
@@ -88,6 +90,7 @@ data class Config(
         serverUrl = normalizeServerUrl(if (ip.isNotBlank()) "http://${ip.trim()}:${port.trim().ifEmpty { "1234" }}" else serverUrl),
         ip = "",
         port = "",
+        caPem = caPem.trim(),
         langSource = Languages.normalizeCode(langSource).ifEmpty { "en" },
         langTarget = Languages.normalizeCode(langTarget).ifEmpty { "de" },
         maxChunkChars = maxChunkChars.coerceIn(MIN_CHUNK_CHARS, MAX_CHUNK_CHARS),

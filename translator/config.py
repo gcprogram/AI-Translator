@@ -49,6 +49,9 @@ def normalize_server_url(text: str) -> str:
 class Config:
     server_url: str = DEFAULT_SERVER_URL
     api_key: str = ""
+    # Eigene Zertifizierungsstelle (PEM-Datei) für einen Server mit selbst ausgestelltem Zertifikat (z. B. llm-server: llm-ca.crt).
+    # Leer = die Zertifikate des Systems. Mit Datei gilt nur diese CA, und nur für diesen Server.
+    ca_cert: str = ""
     model: str = ""
     models: list[str] = field(default_factory=list)
     backend: str = BACKEND_SERVER
@@ -95,6 +98,7 @@ class Config:
         self.server_url = normalize_server_url(self.server_url)
         self.backend = BACKEND_LOCAL if self.backend == BACKEND_LOCAL else BACKEND_SERVER
         self.local_model = str(self.local_model or "").strip()
+        self.ca_cert = str(self.ca_cert or "").strip()
         self.lang_source = normalize_code(str(self.lang_source)) or "en"
         self.lang_target = normalize_code(str(self.lang_target)) or "de"
         try:

@@ -20,7 +20,7 @@ def prompt_tokens(client: LLMClient, model: str, prompt: str) -> int:
 
 def main() -> int:
     cfg = Config.load()
-    client = LLMClient(cfg.base_url, os.environ.get("LM_API_TOKEN") or cfg.api_key)
+    client = LLMClient(cfg.base_url, os.environ.get("LM_API_TOKEN") or cfg.api_key, os.environ.get("LM_CA_CERT") or cfg.ca_cert)
     try:
         models = client.list_models()
     except LLMError as exc:
