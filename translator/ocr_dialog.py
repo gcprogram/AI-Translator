@@ -2,6 +2,7 @@
 „Umwandeln…“ (Dokument → anderes Format, wahlweise ohne Bilder)."""
 from __future__ import annotations
 
+import gc
 import logging
 import queue
 import threading
@@ -17,6 +18,7 @@ from . import ocr
 from .config import Config
 from .glossary import GLOSSARY_PATH, load_glossary
 from .ocr_check import PageView, WordChecker, add_user_word, download_word_list, has_word_list, locate, quality_text, words_path
+from .convert import TARGET_EXTENSIONS, FolderResult, convert_folder, default_target_folder
 from .documents import SUPPORTED_EXTENSIONS, read_document
 from .downloader import DownloadCancelled, DownloadError
 from .exporters import SAVE_FILETYPES, save_document
@@ -348,7 +350,10 @@ class ConvertDialog:
         win.columnconfigure(0, weight=1)
         ttk.Label(win, text="Liest ein Dokument (z. B. eine gespeicherte und bearbeitete Übersetzung) und speichert es in einem "
                             "anderen Format. Überschriften mit # werden zu Kapiteln.", wraplength=460).grid(row=0, column=0, padx=10, pady=(10, 4), sticky="w")
-        ttk.Button(win, text="Dokument wählen…", command=self.pick).grid(row=1, column=0, padx=10, pady=4, sticky="w")
+        picks = ttk.Frame(win)
+        picks.grid(row=1, column=0, padx=10, pady=4, sticky="w")
+        ttk.Button(picks, text="Dokument wählen…", command=self.pick).pack(side=tk.LEFT)
+        ttk.Button(picks, text="Ganzen Ordner umwandeln…", command=lambda: FolderConvertDialog(self.win, self.language)).pack(side=tk.LEFT, padx=8)
         self.info = tk.StringVar(value="Noch kein Dokument gewählt.")
         ttk.Label(win, textvariable=self.info, wraplength=460).grid(row=2, column=0, padx=10, pady=4, sticky="w")
         buttons = ttk.Frame(win)
@@ -413,6 +418,159 @@ class ConvertDialog:
             messagebox.showerror("Fehler", f"Umwandeln fehlgeschlagen: {exc}", parent=self.win)
         else:
             self.info.set(f"Gespeichert: {target}")
+
+
+class FolderConvertDialog:
+    """Alle lesbaren Dokumente eines Ordners (MD/TXT/PDF/DOCX/EPUB/HTML) in ein Format umwandeln. Vorschlag für den Zielordner:
+    neben dem Quellordner („Name (DOCX)“), Unterordner werden gespiegelt, vorhandene Dateien bleiben ohne Häkchen stehen.
+    Läuft in einem Hintergrund-Thread; Abbrechen wirkt vor der nächsten Datei. Am Ende stehen Fehler und fehlende Bilder im Feld."""
+
+    def __init__(self, parent: tk.Misc, language: str = "de"):
+        self.language = language
+        self.events: queue.Queue = queue.Queue()
+        self.cancel = threading.Event()
+        self.busy = False
+        self.result: FolderResult | None = None
+        win = self.win = tk.Toplevel(parent)
+        win.title("Ordner umwandeln")
+        win.columnconfigure(1, weight=1)
+        win.rowconfigure(7, weight=1)
+        ttk.Label(win, text="Wandelt alle Dokumente eines Ordners (MD, TXT, PDF, DOCX, EPUB, HTML) in ein Format um. "
+                            "Bilder aus dem Netz werden bei HTML nicht übernommen.", wraplength=520).grid(row=0, column=0, columnspan=3, padx=10, pady=(10, 4), sticky="w")
+        self.source = tk.StringVar()
+        self.target = tk.StringVar()
+        self.format = tk.StringVar(value="DOCX")
+        self.recursive = tk.BooleanVar(value=True)
+        self.overwrite = tk.BooleanVar(value=False)
+        ttk.Label(win, text="Ordner:").grid(row=1, column=0, padx=(10, 4), pady=2, sticky="w")
+        ttk.Entry(win, textvariable=self.source, width=50).grid(row=1, column=1, pady=2, sticky="we")
+        ttk.Button(win, text="Wählen…", command=self.pick_source).grid(row=1, column=2, padx=10, pady=2)
+        ttk.Label(win, text="Ziel:").grid(row=2, column=0, padx=(10, 4), pady=2, sticky="w")
+        ttk.Entry(win, textvariable=self.target, width=50).grid(row=2, column=1, pady=2, sticky="we")
+        ttk.Button(win, text="Wählen…", command=self.pick_target).grid(row=2, column=2, padx=10, pady=2)
+        options = ttk.Frame(win)
+        options.grid(row=3, column=0, columnspan=3, padx=10, pady=4, sticky="w")
+        ttk.Label(options, text="Format:").pack(side=tk.LEFT)
+        box = ttk.Combobox(options, textvariable=self.format, state="readonly", width=6,
+                           values=[ext.lstrip(".").upper() for ext in TARGET_EXTENSIONS])
+        box.pack(side=tk.LEFT, padx=(4, 12))
+        box.bind("<<ComboboxSelected>>", lambda _e: self._suggest_target())
+        ttk.Checkbutton(options, text="Unterordner einbeziehen", variable=self.recursive).pack(side=tk.LEFT, padx=6)
+        ttk.Checkbutton(options, text="Vorhandene Dateien überschreiben", variable=self.overwrite).pack(side=tk.LEFT, padx=6)
+        self.progress = ttk.Progressbar(win, mode="determinate")
+        self.progress.grid(row=4, column=0, columnspan=3, padx=10, pady=4, sticky="we")
+        self.status = tk.StringVar(value="Ordner wählen.")
+        ttk.Label(win, textvariable=self.status, wraplength=520).grid(row=5, column=0, columnspan=3, padx=10, sticky="w")
+        buttons = ttk.Frame(win)
+        buttons.grid(row=6, column=0, columnspan=3, pady=6)
+        self.start_btn = ttk.Button(buttons, text="Umwandeln", command=self.start)
+        self.start_btn.pack(side=tk.LEFT, padx=4)
+        self.cancel_btn = ttk.Button(buttons, text="Abbrechen", command=self.cancel.set, state=tk.DISABLED)
+        self.cancel_btn.pack(side=tk.LEFT, padx=4)
+        ttk.Button(buttons, text="Schließen", command=self.close).pack(side=tk.LEFT, padx=4)
+        self.report = scrolledtext.ScrolledText(win, height=10, width=70, wrap=tk.WORD, state=tk.DISABLED)
+        self.report.grid(row=7, column=0, columnspan=3, padx=10, pady=(0, 10), sticky="nsew")
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        self._auto_target = ""
+
+    def pick_source(self) -> None:
+        folder = filedialog.askdirectory(parent=self.win, title="Ordner mit Dokumenten wählen")
+        if folder:
+            self.source.set(folder)
+            self._suggest_target(force=True)
+
+    def pick_target(self) -> None:
+        folder = filedialog.askdirectory(parent=self.win, title="Zielordner wählen")
+        if folder:
+            self.target.set(folder)
+
+    def _extension(self) -> str:
+        return "." + self.format.get().lower()
+
+    def _suggest_target(self, force: bool = False) -> None:
+        """Zielordner vorschlagen, solange der Benutzer keinen eigenen eingetragen hat."""
+        if not self.source.get().strip() or not (force or self.target.get() in ("", self._auto_target)):
+            return
+        self._auto_target = str(default_target_folder(Path(self.source.get().strip()), self._extension()))
+        self.target.set(self._auto_target)
+
+    def start(self) -> None:
+        if self.busy:
+            return
+        source, target = self.source.get().strip(), self.target.get().strip()
+        if not source or not Path(source).is_dir():
+            messagebox.showwarning("Ordner", "Bitte einen vorhandenen Ordner wählen.", parent=self.win)
+            return
+        if not target:
+            self._suggest_target(force=True)
+            target = self.target.get()
+        self.busy = True
+        self.cancel.clear()
+        self.result = None
+        self.start_btn.configure(state=tk.DISABLED)
+        self.cancel_btn.configure(state=tk.NORMAL)
+        self._set_report("")
+        self.status.set("Suche Dokumente…")
+        args = (Path(source), Path(target), self._extension(), self.recursive.get(), self.overwrite.get())
+        # Der Thread darf `self` nicht halten: gibt er als Letzter die Tk-Variablen frei, stürzt Tcl ab (falscher Thread).
+        # Aus demselben Grund vorher hier aufräumen: sonst sammelt die Speicherbereinigung alte Fenster im Thread ein.
+        gc.collect()
+        events, cancel, language = self.events, self.cancel, self.language
+
+        def work() -> None:
+            try:
+                result = convert_folder(*args, language=language, cancelled=cancel.is_set,
+                                        on_progress=lambda i, n, f: events.put(("progress", (i, n, f))))
+                events.put(("done", result))
+            except Exception as exc:
+                log.exception("Ordner umwandeln fehlgeschlagen")
+                events.put(("error", str(exc)))
+
+        threading.Thread(target=work, daemon=True).start()
+        self.win.after(POLL_MS, self._poll)
+
+    def _poll(self) -> None:
+        if not self.win.winfo_exists():
+            return  # Fenster geschlossen
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == "progress":
+                    index, total, file = value
+                    self.progress.configure(maximum=max(total, 1), value=index)
+                    self.status.set(f"{index}/{total}: {file.name}" if index < total else f"{total} Datei(en) bearbeitet.")
+                elif kind == "done":
+                    self._finish(value)
+                    return
+                elif kind == "error":
+                    self._finish(None, value)
+                    return
+        except queue.Empty:
+            pass
+        if self.win.winfo_exists():
+            self.win.after(POLL_MS, self._poll)
+
+    def _finish(self, result: FolderResult | None, error: str = "") -> None:
+        self.busy = False
+        self.result = result
+        self.start_btn.configure(state=tk.NORMAL)
+        self.cancel_btn.configure(state=tk.DISABLED)
+        if result is None:
+            self.status.set(f"Fehler: {error}")
+            return
+        report = result.report(Path(self.source.get().strip()))
+        self.status.set(report.splitlines()[0] + (f" Ziel: {self.target.get()}" if result.converted else ""))
+        self._set_report(report)
+
+    def _set_report(self, text: str) -> None:
+        self.report.configure(state=tk.NORMAL)
+        self.report.delete("1.0", tk.END)
+        self.report.insert("1.0", text)
+        self.report.configure(state=tk.DISABLED)
+
+    def close(self) -> None:
+        self.cancel.set()  # ein laufender Thread hört vor der nächsten Datei auf
+        self.win.destroy()
 
 
 class OcrReviewPanel(ttk.Frame):

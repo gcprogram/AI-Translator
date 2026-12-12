@@ -176,6 +176,16 @@ def save_document(content: str, path: Path | str, language: str = "de", title: s
 
 _DOCX_MAX_WIDTH_INCHES = 6  # passt in den Satzspiegel von A4 und Letter
 _DOCX_MAX_HEIGHT_INCHES = 8
+# Kleinster JFIF-Kopf (APP0, Seitenverhältnis 1:1): python-docx erkennt JPEG nur mit JFIF- oder Exif-Kopf am Anfang
+_JFIF_APP0 = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+
+
+def _docx_image_data(data: bytes) -> bytes:
+    """JPEGs, die gleich mit einem anderen Abschnitt beginnen (z. B. ICC-Farbprofil APP2, häufig bei Webbildern), bekommen
+    einen JFIF-Kopf vorangestellt; sonst lehnt python-docx sie ab und das Bild fehlte still. Das Bild selbst bleibt unverändert."""
+    if data[:3] == b"\xff\xd8\xff" and len(data) > 3 and data[3] not in (0xE0, 0xE1):
+        return data[:2] + _JFIF_APP0 + data[2:]
+    return data
 
 
 def _add_docx_picture(doc, asset: ImageAsset) -> None:
@@ -183,11 +193,12 @@ def _add_docx_picture(doc, asset: ImageAsset) -> None:
     from docx.image.image import Image
     from docx.shared import Inches
 
+    data = _docx_image_data(asset.data)
     try:
-        Image.from_blob(asset.data)  # prüft vorher: SVG und WebP kann Word hier nicht einbetten (kein halber Absatz)
+        Image.from_blob(data)  # prüft vorher: SVG und WebP kann Word hier nicht einbetten (kein halber Absatz)
     except Exception:
         return
-    shape = doc.add_picture(io.BytesIO(asset.data))
+    shape = doc.add_picture(io.BytesIO(data))
     scale = min(1.0, Inches(_DOCX_MAX_WIDTH_INCHES) / shape.width, Inches(_DOCX_MAX_HEIGHT_INCHES) / shape.height)
     shape.width, shape.height = int(shape.width * scale), int(shape.height * scale)
     doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER

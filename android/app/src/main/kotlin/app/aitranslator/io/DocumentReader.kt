@@ -22,16 +22,16 @@ import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import javax.xml.parsers.DocumentBuilderFactory
 
-/** Liest TXT, MD, PDF, DOCX und EPUB und liefert Text mit Markdown-artiger Absatzstruktur. */
+/** Liest TXT, MD, PDF, DOCX, EPUB und HTML und liefert Text mit Markdown-artiger Absatzstruktur. */
 object DocumentReader {
-    val SUPPORTED_EXTENSIONS = listOf("txt", "md", "pdf", "docx", "epub")
+    val SUPPORTED_EXTENSIONS = listOf("txt", "md", "pdf", "docx", "epub", "html", "htm")
     private val SPACES = Regex("$WS+")
 
     fun extensionOf(fileName: String): String = fileName.substringAfterLast('.', "").lowercase()
 
     /**
      * [fileName] bestimmt das Format (nur die Endung zählt). Wirft [IllegalArgumentException] bei unbekanntem Format.
-     * Mit [images] werden Bilder aus EPUB, DOCX und Markdown gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle im Text;
+     * Mit [images] werden Bilder aus EPUB, DOCX, HTML und Markdown gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle im Text;
      * ohne bleiben sie unberücksichtigt. Aus PDF kommen Bilder ab einer Mindestgröße (keine Linien, Masken, Zierpunkte).
      */
     fun read(fileName: String, bytes: ByteArray, images: ImageCollector? = null): String {
@@ -41,6 +41,7 @@ object DocumentReader {
             "pdf" -> readPdf(bytes, images)
             "docx" -> readDocx(bytes, images)
             "epub" -> readEpub(bytes, images)
+            "html", "htm" -> readHtml(bytes, images)
             else -> throw IllegalArgumentException("Dateiformat ${if (ext.isEmpty()) "(ohne Endung)" else ".$ext"} wird nicht unterstützt.")
         }
         return markHeadings(text.trim())
@@ -269,6 +270,44 @@ object DocumentReader {
         return if (soup.body().text().isNotBlank()) listOf(soup.body()) else leaves
     }
 
+    /** Text eines Listenpunkts ohne darin verschachtelte Listen: deren Punkte stehen als eigene Absätze dahinter. */
+    private fun listItemText(li: Element): String {
+        val out = StringBuilder()
+        fun walk(node: org.jsoup.nodes.Node) {
+            for (child in node.childNodes()) {
+                if (child is org.jsoup.nodes.TextNode) out.append(child.wholeText)
+                else if (child is Element && child.tagName() != "li") walk(child)
+            }
+        }
+        walk(li)
+        return out.toString()
+    }
+
+    /**
+     * Absätze aus den Tags eines Kapitels (EPUB) oder einer HTML-Seite. Überschriften werden zu `#`; Bilder stehen in
+     * Dokumentreihenfolge als `[[Bild n]]` zwischen den Absätzen. [imageFor] liefert zu einem src den Platzhalter oder null
+     * (ohne [imageFor] entfallen die Bilder).
+     */
+    private fun htmlBlocks(tags: List<Element>, imageFor: ((String) -> String?)?): List<String> {
+        val blocks = mutableListOf<String>()
+        for (tag in tags) {
+            if (tag.tagName() == "img" || tag.tagName() == "image") {
+                val source = listOf("src", "xlink:href", "href").firstNotNullOfOrNull { tag.attr(it).trim().ifEmpty { null } }
+                if (imageFor != null && source != null) imageFor(source)?.let { blocks.add(it) }
+                continue
+            }
+            if ((tag.tagName() == "blockquote" || tag.tagName() == "li") && tag.selectFirst("p") != null) continue // Inhalt kommt über die <p>
+            if (tag.tagName() == "div" || tag.tagName() == "body") { // Text ohne Absatz-Tags: Leerzeile = neuer Absatz, einfacher Umbruch = Leerzeichen
+                for (part in tag.wholeText().split(BLANK_LINE)) part.replace(SPACES, " ").trim().let { if (it.isNotEmpty()) blocks.add(it) }
+                continue
+            }
+            val text = (if (tag.tagName() == "li") listItemText(tag) else tag.text()).replace(SPACES, " ").trim()
+            if (text.isEmpty()) continue
+            blocks.add(if (tag.tagName().startsWith("h")) "${"#".repeat(tag.tagName().substring(1).toInt())} $text" else text)
+        }
+        return blocks
+    }
+
     private fun readEpub(bytes: ByteArray, images: ImageCollector?): String {
         val entries = unzip(bytes)
         val container = entries["META-INF/container.xml"] ?: throw IllegalArgumentException("Keine gültige EPUB-Datei (container.xml fehlt).")
@@ -299,26 +338,70 @@ object DocumentReader {
             val content = entries[chapterPath] ?: continue
             val chapterDir = chapterPath.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" }
             val soup = Jsoup.parse(String(content, Charsets.UTF_8))
-            // img/image stehen in Dokumentreihenfolge zwischen den Textabsätzen: so bleibt ein Bild an seiner Stelle
-            for (tag in epubTags(soup)) {
-                if (tag.tagName() == "img" || tag.tagName() == "image") {
-                    val source = listOf("src", "xlink:href", "href").firstNotNullOfOrNull { tag.attr(it).ifEmpty { null } }
-                    if (images != null && source != null) {
-                        if (isRemoteSource(source)) images.addSource(source)?.let { blocks.add(imageToken(it)) } // data:-Bild (Base64) oder Link ins Netz
-                        else addImage(images, resolve(chapterDir, source), entries)?.let { blocks.add(it) }
-                    }
-                    continue
+            blocks += htmlBlocks(epubTags(soup), images?.let { collector ->
+                { source: String ->
+                    if (isRemoteSource(source)) collector.addSource(source)?.let { imageToken(it) } // data:-Bild (Base64) oder Link ins Netz
+                    else addImage(collector, resolve(chapterDir, source), entries)
                 }
-                if (tag.tagName() == "blockquote" && tag.selectFirst("p") != null) continue // Inhalt kommt über die <p>
-                if (tag.tagName() == "div" || tag.tagName() == "body") { // Text ohne Absatz-Tags: Leerzeile = neuer Absatz, einfacher Umbruch = Leerzeichen
-                    for (part in tag.wholeText().split(BLANK_LINE)) part.replace(SPACES, " ").trim().let { if (it.isNotEmpty()) blocks.add(it) }
-                    continue
-                }
-                val text = tag.text().replace(SPACES, " ").trim()
-                if (text.isEmpty()) continue
-                blocks.add(if (tag.tagName().startsWith("h")) "${"#".repeat(tag.tagName().substring(1).toInt())} $text" else text)
-            }
+            })
         }
         return blocks.joinToString("\n\n")
+    }
+
+    // --- HTML --------------------------------------------------------------------------------
+
+    // Teile einer Webseite, die nicht zum Inhalt gehören (Navigation, Formulare, Skripte)
+    private const val HTML_NOISE = "script, style, noscript, template, nav, aside, form, button, select, iframe, object"
+    private val URI_SCHEME = Regex("^[a-z][a-z0-9+.-]*:", RegexOption.IGNORE_CASE)
+    private val HTML_NOISE_ROLES = setOf("navigation", "banner", "contentinfo", "complementary", "search", "menu", "menubar", "toolbar")
+    private val NOT_LETTERS = Regex("[^\\p{L}\\p{N}]+")
+
+    /** Verborgen (`hidden`, `aria-hidden`, `display:none`) oder als Navigation, Kopf-/Fußbereich, Suche ausgezeichnet (`role`). */
+    private fun isHtmlNoise(tag: Element): Boolean =
+        tag.hasAttr("hidden") || tag.attr("aria-hidden").equals("true", ignoreCase = true) ||
+            "display:none" in tag.attr("style").lowercase().replace(SPACES, "") || tag.attr("role").lowercase() in HTML_NOISE_ROLES
+
+    private fun letters(text: String) = text.replace(NOT_LETTERS, "")
+
+    /**
+     * Eine Liste nur aus Links (Menü, Sprachauswahl, Kategorien, Inhaltsverzeichnis): mindestens zwei Punkte mit Text, und jeder
+     * Punkt mit Text besteht nur aus Linktext.
+     */
+    private fun isLinkList(tag: Element): Boolean {
+        val items = tag.children().filter { it.tagName() == "li" && letters(it.text()).isNotEmpty() }
+        return items.size >= 2 && items.all { li -> letters(li.text()) == letters(li.select("a").joinToString("") { it.text() }) }
+    }
+
+    /**
+     * Der Inhalt einer Webseite ohne Navigation, verborgene Teile und reine Linklisten (Menüs, Kategorien); gibt es `<main>` (sonst genau ein `<article>`), zählt nur dieser
+     * Teil; sonst fallen Kopf- und Fußzeilen der Seite (`<header>`/`<footer>` außerhalb eines Artikels) weg.
+     */
+    private fun htmlContent(soup: org.jsoup.nodes.Document): org.jsoup.nodes.Document {
+        soup.select(HTML_NOISE).remove()
+        for (tag in soup.select("*")) {
+            if (tag.parent() != null && (isHtmlNoise(tag) || ((tag.tagName() == "ul" || tag.tagName() == "ol") && isLinkList(tag)))) tag.remove()
+        }
+        val root = soup.selectFirst("main") ?: soup.select("article").singleOrNull()
+        if (root != null) return Jsoup.parse("<html><body>${root.outerHtml()}</body></html>")
+        for (tag in soup.select("header, footer")) if (tag.parents().none { it.tagName() == "article" }) tag.remove()
+        return soup
+    }
+
+    /**
+     * Eine Webseite (z. B. „Webseite speichern“): Absätze und Überschriften wie ein EPUB-Kapitel. Eingebettete Bilder (`data:`)
+     * kommen mit; Bilder aus dem Netz werden bewusst nicht geladen und still übergangen. Dateiverweise neben der Seite lassen sich
+     * über den Dateiwähler nicht auflösen (wie bei Markdown) und stehen in `failed`.
+     */
+    private fun readHtml(bytes: ByteArray, images: ImageCollector?): String {
+        val soup = htmlContent(Jsoup.parse(ByteArrayInputStream(bytes), null, "")) // Kodierung aus BOM oder <meta charset>
+        return htmlBlocks(epubTags(soup), images?.let { collector ->
+            { source: String ->
+                when {
+                    source.startsWith("data:") -> collector.addSource(source)?.let { imageToken(it) }
+                    isRemoteSource(source) || URI_SCHEME.containsMatchIn(source) -> null // http(s), //…, file:, javascript: usw.
+                    else -> { collector.failed += source.take(200); null }
+                }
+            }
+        }).joinToString("\n\n")
     }
 }

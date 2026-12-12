@@ -49,9 +49,30 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   (`-np 1 -c 8192`, nur 127.0.0.1) beim ersten Übersetzen; er bleibt bis zum Programmende. `llm_client.py` bleibt unverändert (OpenAI-kompatibel). Einstellungen:
   Auswahl „Lokal“/„Server“, Dialog „Modelle herunterladen…“ (`dialogs.ModelDialog`). `models/`, `engine/`, `llama-server.log` stehen in der `.gitignore`.
   **Noch nicht an einem echten Modell geprüft:** Download von Hugging Face/GitHub, Start von llama-server und eine echte Übersetzung (Tests: lokaler HTTP-Server, Stub-Prozess).
-- **Umwandeln** (`ocr_dialog.ConvertDialog`, Knopf „Umwandeln…“ am Desktop, früher „MD/TXT umwandeln…“; `translator/convert.py` bleibt für Tests): ein Dokument (MD/TXT, auch PDF/DOCX/EPUB; gespeicherte, außerhalb bearbeitete Übersetzung) wird mit `read_document`
+- **Umwandeln** (`ocr_dialog.ConvertDialog`, Knopf „Umwandeln…“ am Desktop, früher „MD/TXT umwandeln…“; `translator/convert.py` bleibt für Tests): ein Dokument (MD/TXT, auch PDF/DOCX/EPUB/HTML; gespeicherte, außerhalb bearbeitete Übersetzung) wird mit `read_document`
   gelesen (Überschriften mit `#`, Windows-Kodierung/Zeilenenden werden erkannt) und über `save_document` als TXT/MD/DOCX/PDF/EPUB geschrieben. Bilder fehlen (MD enthält keine);
   für die App gibt es das noch nicht (dort nur Export aus der Sitzung).
+- **Ordner umwandeln** (nur Desktop; Knopf „Ganzen Ordner umwandeln…“ im Umwandeln-Dialog, `ocr_dialog.FolderConvertDialog`; Logik ohne GUI in `convert.py`:
+  `find_documents`, `plan_targets`, `convert_folder` → `FolderResult` mit `report()`; Tests `tests/test_convert.py` `ConvertFolderTest`, `test_gui_ocr.py`):
+  alle lesbaren Dokumente (MD/TXT/PDF/DOCX/EPUB/HTML) in ein Format (TXT/MD/DOCX/PDF/EPUB). Entscheidungen: **Unterordner** standardmäßig ja (Häkchen),
+  Aufbau wird gespiegelt; **Zielordner** vorgeschlagen neben dem Quellordner „Name (DOCX)“ (nicht darin, damit ein zweiter Lauf die Ergebnisse nicht einliest; liegt
+  er doch darin, wird er beim Suchen ausgelassen; gleicher Ordner geht, die Quelle wird nie überschrieben); **vorhandene Zieldateien** bleiben standardmäßig stehen
+  („übersprungen“), Häkchen „überschreiben“; zwei Quellen mit gleichem Namen („a.md“, „a.html“) → die spätere heißt „a (html).docx“. Versteckte Dateien/Ordner und
+  Word-Sperrdateien `~$…` fallen weg. Fehler je Datei halten den Lauf nicht an; Abbrechen wirkt vor der nächsten Datei. Am Ende im Dialog: Zahlen, Fehler, nicht
+  gefundene Bilder, Übersprungenes. Der Arbeits-Thread darf den Dialog nicht halten, und vor dem Start läuft `gc.collect()`: sonst gibt die Speicherbereinigung
+  Tk-Variablen im falschen Thread frei („Tcl_AsyncDelete“, im Testlauf aufgetreten). Geprüft an einem kleinen Ordner (HTML mit Bildordner, MD, TXT, EPUB, PDF, defekte DOCX).
+- **HTML lesen** (`.html`/`.htm`; `documents._read_html`, Kotlin `DocumentReader.readHtml` in App und Chat, Tests `tests/test_html.py`, `HtmlReaderTest.kt`):
+  Datei übersetzen, Umwandeln, Ordner umwandeln, Dateiwähler der Apps (`*/*`). Wiederverwendet den EPUB-Kapitelleser (`_epub_tags`/`epubTags`, Tag-Schleife jetzt
+  `_html_blocks`/`htmlBlocks` für beide). Vorher wird die Seite bereinigt (`_html_content`/`htmlContent`): `script/style/nav/aside/form/…` weg, verborgene Teile
+  (`hidden`, `aria-hidden`, `display:none`), `role=navigation/banner/…`, **reine Linklisten** (jeder Punkt nur Linktext, ≥ 2 Punkte: Menüs, Sprachauswahl, Kategorien,
+  Inhaltsverzeichnis); gibt es `<main>` (sonst genau ein `<article>`), zählt nur das, sonst fallen `<header>/<footer>` außerhalb eines Artikels weg. Listenpunkte ohne
+  verschachtelte Listen (vorher doppelt, galt auch für EPUB), `<li>` mit `<p>` wie `<blockquote>`. Kodierung aus BOM/`<meta charset>`.
+  **Bilder:** relative Pfade neben der HTML-Datei (wie Markdown, `_markdown_image`) und `data:`; **Bilder aus dem Netz werden bewusst nicht geladen** und still
+  übergangen (nicht in `failed`, Wunsch des Benutzers; anders als EPUB/DOCX). Android: Dateiverweise sind über den Dateiwähler nicht erreichbar → `failed`.
+  Geprüft am Wikipedia-Artikel „Rotfuchs“ (zwei Bilder lokal daneben, Rest extern): 369 Absätze, Text sauber, Python und Kotlin gleich (367 ohne Bilder).
+  Nicht übernommen: Tabellenzellen ohne `<p>` (`td`), `figcaption`, `srcset`/`data-src` (Lazy Loading).
+- **DOCX-Export, JPEG mit Farbprofil** (`exporters._docx_image_data`): python-docx erkennt JPEG nur mit JFIF-/Exif-Kopf; Bilder, die mit einem ICC-Profil (APP2)
+  beginnen (häufig im Netz, auch in EPUBs), fehlten bisher still in der DOCX. Jetzt wird ein JFIF-Kopf vorangestellt (verlustfrei). Kotlin war nicht betroffen.
 - **Prüfen und reparieren:** Knopf nur in der Android-App (Karte Translate in AI-Chat-MCP). Am Desktop läuft die Reparatur nur automatisch im Lauf (`repair`-Pfad in `pipeline.py`).
 - **Glossar** (Datei `Begriff: Übersetzung`, Dialog „Glossar…“, `config.glossary_path`) gilt für alle Modelle. Nur Begriffe, die im
   Abschnitt vorkommen, kommen als Satz in den Gemma-Prompt bzw. System-Prompt; fehlt die Übersetzung im Ergebnis, gibt es
@@ -179,19 +200,21 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 243 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
+set PYTHONPATH=. && python -m unittest discover -s tests      # 277 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
 powershell -File scripts/build_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 235 JVM-Tests
+./gradlew testDebugUnitTest            # 254 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 255 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 powershell -File scriptsuild_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNative] [-Clean]   # Windows: Debug-APK (nur arm64), optional installieren
 ```
 
 ## Stand und Übergabe (03.12.2026)
-- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün: Python 243, Android-JVM 235, Gerätetests 253 (2 übersprungen: echte Scans/Fotos nur mit Dateien in `/data/local/tmp`), Chat-Kern 594.
+- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün (13.12.): Python 277, Android-JVM 254, Chat-Kern 650; Gerätetests zuletzt 253 (03.12., 2 übersprungen:
+  echte Scans/Fotos nur mit Dateien in `/data/local/tmp`), nach HTML-Leser nicht erneut auf dem Emulator gelaufen.
+- 13.12.: HTML lesen (alle drei Fassungen), Ordner umwandeln (Desktop), JPEG-Fix im DOCX-Export (siehe Entscheidungen).
 - 03.12. abends: Handytest des Prüfschritts ausgewertet und behoben (siehe OCR → „Handytest 03.12.“), BOS geprüft (kein `<bos>` im Prompt).
 - Letzte Arbeiten (01.–03.12.): OCR in allen drei Fassungen (Desktop, Translator-App, Karte Translate im Chat), Fotos aufrichten (Lage/Schräglage,
   Nachbarseiten-Streifen), Prüfschritt nach der OCR (Seitenbild, Qualität, unbekannte Wörter, Korrektur); Anrede du/Sie; EPUB-Manifest; Spracherkennung.
@@ -244,7 +267,7 @@ powershell -File scriptsuild_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNat
 
 ## Aufbau
 `translator/`: `documents.py` (lesen, Überschriften erkennen, Bilder sammeln) · `chunking.py` · `pipeline.py` (ohne GUI) · `images.py` · `eta.py` · `llm_client.py` ·
-`prompts.py` · `glossary.py` · `exporters.py` (Blöcke → TXT/MD/DOCX/PDF/EPUB) · `config.py` · `gui.py` (Worker-Thread → Queue → GUI;
+`prompts.py` · `glossary.py` · `exporters.py` (Blöcke → TXT/MD/DOCX/PDF/EPUB) · `convert.py` (Datei/Ordner umwandeln) · `config.py` · `gui.py` (Worker-Thread → Queue → GUI;
 Original | Übersetzung nebeneinander, Abschnittsmarken `sec<n>` als Tk-Marks) · `dialogs.py` (Glossar-Editor, Suchen/Ersetzen, Modelle) · `ocr.py` (Erkennung, Aufrichten, Abbildungen) · `ocr_layout.py` (Zeilen → Fließtext) ·
 `ocr_check.py` (Wörterlisten, Qualität, `locate`) · `ocr_dialog.py` (OCR-Fenster mit Prüfansicht, Umwandeln) · `langdetect.py` · `pronouns.py` · `address.py` ·
 `session.py` · `engine.py`/`catalog.py` (lokaler llama-server). Nicht getestet: echte LM-Studio-Antworten und das Aussehen der GUI im Alltag.

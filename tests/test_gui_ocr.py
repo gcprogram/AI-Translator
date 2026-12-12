@@ -43,6 +43,29 @@ class DialogTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("Zeitüberschreitung")
 
+    def test_folder_convert_dialog_runs_and_reports(self):
+        from translator.ocr_dialog import FolderConvertDialog
+
+        src = self.dir / "quelle"
+        (src / "unter").mkdir(parents=True)
+        (src / "a.md").write_text("# A\n\nText.\n\n![](fehlt.png)", encoding="utf-8")
+        (src / "unter" / "b.html").write_text("<h1>B</h1><p>Mehr.</p>", encoding="utf-8")
+        (src / "kaputt.epub").write_bytes(b"kein epub")
+        dialog = FolderConvertDialog(self.root, "de")
+        dialog.source.set(str(src))
+        dialog.format.set("TXT")
+        dialog._suggest_target(force=True)
+        self.assertEqual(dialog.target.get(), str(self.dir / "quelle (TXT)"))
+        dialog.start()
+        self.pump(lambda: dialog.result is not None)
+        self.assertTrue((self.dir / "quelle (TXT)" / "unter" / "b.txt").is_file())
+        report = dialog.report.get("1.0", tk.END)
+        self.assertIn("2 umgewandelt, 0 übersprungen, 1 Fehler", report)
+        self.assertIn("kaputt.epub", report)
+        self.assertIn("fehlt.png", report)
+        self.assertEqual(str(tk.NORMAL), str(dialog.start_btn["state"]))
+        dialog.close()
+
     def test_convert_dialog_strips_images_and_saves(self):
         from translator.ocr_dialog import ConvertDialog
 

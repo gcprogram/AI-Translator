@@ -216,7 +216,7 @@ private fun MainScreen(
 
             if (state.sections.isEmpty() && state.pending.isEmpty()) {
                 Text(
-                    "Datei wählen (TXT, MD, PDF, DOCX, EPUB, JPG/PNG), um sie über LM Studio im Netzwerk zu übersetzen. " +
+                    "Datei wählen (TXT, MD, PDF, DOCX, EPUB, HTML, JPG/PNG), um sie über LM Studio im Netzwerk zu übersetzen. " +
                         "Gescannte Dokumente werden nach Rückfrage mit Texterkennung gelesen (Menü → Texterkennung). " +
                         "Server, Token und Modell stehen in den Einstellungen.",
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 16.dp),

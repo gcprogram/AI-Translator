@@ -1,4 +1,4 @@
-"""Liest TXT, PDF, DOCX und EPUB und liefert Text mit Markdown-artiger Absatzstruktur."""
+"""Liest TXT, MD, PDF, DOCX, EPUB und HTML und liefert Text mit Markdown-artiger Absatzstruktur."""
 from __future__ import annotations
 
 import logging
@@ -14,7 +14,7 @@ from .images import (MAX_IMAGE_BYTES, ImageCollector, image_id_of_line, image_to
 
 log = logging.getLogger(__name__)
 
-SUPPORTED_EXTENSIONS = (".txt", ".md", ".pdf", ".docx", ".epub")
+SUPPORTED_EXTENSIONS = (".txt", ".md", ".pdf", ".docx", ".epub", ".html", ".htm")
 _TERMINAL_PUNCTUATION = tuple(".!?…:;»«\"”’)。！？」』")
 
 # Überschriften ohne Auszeichnung (reiner Text, PDF, DOCX ohne Formatvorlagen)
@@ -33,13 +33,14 @@ _MIN_IMAGE_POINTS = 20
 
 
 def read_document(path: Path | str, images: ImageCollector | None = None) -> str:
-    """Mit `images` werden Bilder aus EPUB, DOCX, PDF und Markdown gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle
+    """Mit `images` werden Bilder aus EPUB, DOCX, PDF, HTML und Markdown gesammelt und stehen als Absatz `[[Bild n]]` an ihrer Stelle
     im Text; ohne bleiben sie unberücksichtigt."""
     path = Path(path)
     ext = path.suffix.lower()
     readers = {
         ".txt": lambda: _read_text(path), ".md": lambda: _read_markdown(path, images), ".pdf": lambda: _read_pdf(path, images),
         ".docx": lambda: _read_docx(path, images), ".epub": lambda: _read_epub(path, images),
+        ".html": lambda: _read_html(path, images), ".htm": lambda: _read_html(path, images),
     }
     if ext not in readers:
         raise ValueError(f"Dateiformat {ext or '(ohne Endung)'} wird nicht unterstützt.")
@@ -300,11 +301,15 @@ def _epub_documents(book) -> list:
 def _epub_tags(content: bytes) -> list:
     """Die Absatz- und Bild-Tags eines Kapitels. Gelesen wird mit XML- und HTML-Parser, der mit mehr Text gewinnt:
     Der XML-Parser bricht bei einem Fehler (ungeschlossenes <br>, &nbsp;) ab und verliert den Rest; der HTML-Parser ist toleranter."""
-    from bs4 import BeautifulSoup
+    import warnings
+
+    from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
     best, best_chars = [], -1
     for parser in ("lxml-xml", "lxml"):
-        soup = BeautifulSoup(content, parser)
+        with warnings.catch_warnings():  # XHTML mit dem HTML-Parser zu lesen ist hier Absicht (Rückfall bei kaputtem XML)
+            warnings.simplefilter("ignore", XMLParsedAsHTMLWarning)
+            soup = BeautifulSoup(content, parser)
         found = soup.find_all(_EPUB_TEXT_TAGS)
         chars = sum(len(t.get_text()) for t in found if t.name not in ("img", "image"))
         if chars > best_chars:
@@ -324,6 +329,38 @@ def _epub_tags(content: bytes) -> list:
     return [soup.body] if soup.body is not None and soup.body.get_text().strip() else leaves
 
 
+def _list_item_text(tag) -> str:
+    """Text eines Listenpunkts ohne darin verschachtelte Listen: deren Punkte stehen als eigene Absätze dahinter."""
+    return "".join(s for s in tag.find_all(string=True) if s.find_parent("li") is tag)
+
+
+def _html_blocks(tags: list, image_for) -> list[str]:
+    """Absätze aus den Tags eines Kapitels (EPUB) oder einer HTML-Seite. Überschriften werden zu `#`; Bilder stehen in
+    Dokumentreihenfolge als `[[Bild n]]` zwischen den Absätzen. `image_for(src)` liefert die Bildnummer oder None
+    (ohne `image_for` entfallen die Bilder)."""
+    blocks: list[str] = []
+    for tag in tags:
+        if tag.name in ("img", "image"):
+            source = tag.get("src") or tag.get("xlink:href") or tag.get("href")
+            image_id = image_for(source.strip()) if image_for is not None and source and source.strip() else None
+            if image_id is not None:
+                blocks.append(image_token(image_id))
+            continue
+        if tag.name in ("blockquote", "li") and tag.find("p"):
+            continue  # Inhalt wird über die enthaltenen <p> erfasst
+        if tag.name in ("div", "body"):  # Text ohne Absatz-Tags: Leerzeile = neuer Absatz, einfacher Umbruch = Leerzeichen
+            paragraphs = [re.sub(r"\s+", " ", part).strip() for part in re.split(r"\n\s*\n", tag.get_text())]
+            blocks.extend(part for part in paragraphs if part)
+            continue
+        text = re.sub(r"\s+", " ", _list_item_text(tag) if tag.name == "li" else tag.get_text()).strip()
+        if not text:
+            continue
+        if tag.name.startswith("h"):
+            text = f"{'#' * int(tag.name[1])} {text}"
+        blocks.append(text)
+    return blocks
+
+
 def _read_epub(path: Path, images: ImageCollector | None = None) -> str:
     from ebooklib import epub
 
@@ -335,33 +372,82 @@ def _read_epub(path: Path, images: ImageCollector | None = None) -> str:
     by_name = {i.get_name(): i for i in book.get_items() if (i.media_type or "").startswith("image/")} if images else {}
     blocks: list[str] = []
     for item in items:
-        # img/image stehen in Dokumentreihenfolge zwischen den Textabsätzen: so bleibt ein Bild an seiner Stelle
-        for tag in _epub_tags(item.get_content()):
-            if tag.name in ("img", "image"):
-                source = tag.get("src") or tag.get("xlink:href") or tag.get("href")
-                if images is not None and source and is_remote_source(source):
-                    image_id = images.add_source(source)  # data:-Bild (Base64) oder Link ins Netz
-                    if image_id is not None:
-                        blocks.append(image_token(image_id))
-                elif images is not None and source:
-                    image_item = _epub_image(by_name, item.get_name(), source)
-                    if image_item is not None and image_item.get_content():
-                        data = image_item.get_content()
-                        blocks.append(image_token(images.add(data, sniff_mime(data) or image_item.media_type
-                                                             or mime_for_extension(Path(source).suffix))))
-                continue
-            if tag.name == "blockquote" and tag.find("p"):
-                continue  # Inhalt wird über die enthaltenen <p> erfasst
-            if tag.name in ("div", "body"):  # Text ohne Absatz-Tags: Leerzeile = neuer Absatz, einfacher Umbruch = Leerzeichen
-                paragraphs = [re.sub(r"\s+", " ", part).strip() for part in re.split(r"\n\s*\n", tag.get_text())]
-                blocks.extend(part for part in paragraphs if part)
-                continue
-            text = re.sub(r"\s+", " ", tag.get_text()).strip()
-            if not text:
-                continue
-            if tag.name.startswith("h"):
-                text = f"{'#' * int(tag.name[1])} {text}"
-            blocks.append(text)
+
+        def epub_image(source: str, chapter=item.get_name()) -> int | None:
+            if is_remote_source(source):
+                return images.add_source(source)  # data:-Bild (Base64) oder Link ins Netz
+            image_item = _epub_image(by_name, chapter, source)
+            if image_item is None or not image_item.get_content():
+                return None
+            data = image_item.get_content()
+            return images.add(data, sniff_mime(data) or image_item.media_type or mime_for_extension(Path(source).suffix))
+
+        blocks.extend(_html_blocks(_epub_tags(item.get_content()), epub_image if images is not None else None))
     if not blocks:
         log.error("EPUB-Extraktion ergab keinen Text: %s", path)
+    return "\n\n".join(blocks)
+
+
+# Teile einer Webseite, die nicht zum Inhalt gehören (Navigation, Formulare, Skripte)
+_HTML_NOISE_TAGS = ["script", "style", "noscript", "template", "nav", "aside", "form", "button", "select", "iframe", "object"]
+_HTML_NOISE_ROLES = {"navigation", "banner", "contentinfo", "complementary", "search", "menu", "menubar", "toolbar"}
+
+
+def _is_html_noise(tag) -> bool:
+    """Verborgen (`hidden`, `aria-hidden`, `display:none`) oder als Navigation, Kopf-/Fußbereich, Suche ausgezeichnet (`role`)."""
+    style = re.sub(r"\s+", "", (tag.get("style") or "").lower())
+    return (tag.has_attr("hidden") or (tag.get("aria-hidden") or "").lower() == "true" or "display:none" in style
+            or (tag.get("role") or "").lower() in _HTML_NOISE_ROLES)
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[\W_]+", "", text)
+
+
+def _is_link_list(tag) -> bool:
+    """Eine Liste nur aus Links (Menü, Sprachauswahl, Kategorien, Inhaltsverzeichnis): mindestens zwei Punkte mit Text, und jeder
+    Punkt mit Text besteht nur aus Linktext."""
+    items = [li for li in tag.find_all("li", recursive=False) if _letters(li.get_text())]
+    return len(items) >= 2 and all(_letters(li.get_text()) == _letters("".join(a.get_text() for a in li.find_all("a"))) for li in items)
+
+
+def _html_content(content: bytes) -> bytes:
+    """Der Inhalt einer Webseite ohne Navigation, verborgene Teile und reine Linklisten (Menüs, Kategorien); gibt es `<main>` (sonst genau ein `<article>`), zählt nur
+    dieser Teil; sonst fallen Kopf- und Fußzeilen der Seite (`<header>`/`<footer>` außerhalb eines Artikels) weg."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(content, "lxml")  # erkennt die Kodierung (BOM, <meta charset>)
+    for tag in soup.find_all(_HTML_NOISE_TAGS):
+        tag.decompose()
+    for tag in soup.find_all(True):
+        if not tag.decomposed and (_is_html_noise(tag) or (tag.name in ("ul", "ol") and _is_link_list(tag))):
+            tag.decompose()
+    root = soup.find("main")
+    if root is None:
+        articles = soup.find_all("article")
+        root = articles[0] if len(articles) == 1 else None
+    if root is None:
+        for tag in soup.find_all(["header", "footer"]):
+            if not tag.decomposed and tag.find_parent("article") is None:
+                tag.decompose()
+        root = soup.body or soup
+    inner = str(root) if root.name == "body" else f"<body>{root}</body>"
+    return f"<html>{inner}</html>".encode("utf-8")
+
+
+def _read_html(path: Path, images: ImageCollector | None = None) -> str:
+    """Eine Webseite (z. B. „Webseite speichern“): Absätze und Überschriften wie ein EPUB-Kapitel. Bilder kommen mit, wenn sie
+    neben der Datei liegen (relativer Pfad) oder eingebettet sind (`data:`); Bilder aus dem Netz werden bewusst nicht geladen
+    und still übergangen (nicht in `failed`)."""
+
+    def html_image(source: str) -> int | None:
+        if source.startswith("data:"):
+            return images.add_source(source)
+        if is_remote_source(source) or re.match(r"^[a-z][a-z0-9+.-]*:", source, re.IGNORECASE):
+            return None  # http(s), //…, file:, javascript: usw.
+        return _markdown_image(source, path.parent, images)
+
+    blocks = _html_blocks(_epub_tags(_html_content(path.read_bytes())), html_image if images is not None else None)
+    if not blocks:
+        log.error("HTML-Extraktion ergab keinen Text: %s", path)
     return "\n\n".join(blocks)
