@@ -15,7 +15,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 
 /**
- * Server mit eigener Zertifizierungsstelle (llm-server, `./llm.sh cert`): Der Client vertraut nur der eingetragenen CA,
+ * Server mit eigener Zertifizierungsstelle (llm-server, `./llm.sh cert`): Der Client vertraut zusätzlich zum System der eingetragenen CA,
  * prüft die Adresse und erklärt Zertifikatsfehler (spiegelt tests/test_llm_tls.py). Testzertifikate: src/test/resources/tls.
  */
 class OwnCaTest {
@@ -99,5 +99,14 @@ class OwnCaTest {
     fun configKeepsTheCaText() {
         assertEquals(ca.trim(), Config(caPem = "  $ca ").sanitized().caPem)
         assertEquals("", Config().sanitized().caPem)
+    }
+
+    /** Die eigene CA kommt zu den Zertifikaten des Systems dazu: öffentliche Anbieter bleiben mit eingetragener CA erreichbar. */
+    @Test
+    fun ownCaIsAddedToSystemCertificates() {
+        val own = OwnCa.parse(ca)
+        val issuers = OwnCa.trustManager(own).acceptedIssuers.map { it.subjectX500Principal }
+        assertTrue(own.all { it.subjectX500Principal in issuers })
+        assertTrue(issuers.size > own.size + 10)
     }
 }

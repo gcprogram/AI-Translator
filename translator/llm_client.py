@@ -2,14 +2,17 @@
 nie als Text zurückgegeben (sonst landet eine Fehlermeldung als 'Übersetzung' im Dokument)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import tempfile
 from dataclasses import dataclass
 from typing import Callable
 from urllib.parse import urlparse
 
 import requests
+import requests.certs
 
 
 def thinking_switch(model: str) -> bool:
@@ -52,6 +55,26 @@ class Completion:
     completion_tokens: int = 0
 
 
+def ca_bundle(path: str) -> str:
+    """Zertifikate des Systems (certifi, wie requests sie nutzt) plus die eigene CA in einer Datei.
+
+    requests vertraut mit verify=<Datei> nur dieser Datei. Mit der reinen CA wären öffentliche Anbieter nicht mehr erreichbar,
+    deshalb wird sie an die normale Liste angehängt (zwischengespeichert im Temp-Ordner, Name = Prüfsumme des Inhalts).
+    """
+    with open(requests.certs.where(), "rb") as handle:
+        base = handle.read()
+    with open(path, "rb") as handle:
+        own = handle.read()
+    data = base.rstrip(b"\n") + b"\n" + own.strip() + b"\n"
+    target = os.path.join(tempfile.gettempdir(), f"llm-ca-bundle-{hashlib.sha256(data).hexdigest()[:16]}.pem")
+    if not os.path.isfile(target):
+        part = f"{target}.{os.getpid()}"
+        with open(part, "wb") as handle:
+            handle.write(data)
+        os.replace(part, target)
+    return target
+
+
 class LLMClient:
     def __init__(self, base_url: str, api_key: str = "", ca_cert: str = ""):
         self.base_url = base_url.rstrip("/")
@@ -60,13 +83,13 @@ class LLMClient:
         self._session = requests.Session()
 
     def _verify(self) -> bool | str:
-        """requests: Pfad der eigenen CA, sonst die Zertifikate des Systems (certifi)."""
+        """requests: Zertifikate des Systems (certifi), mit eigener CA zusätzlich diese."""
         if not self.ca_cert:
             return True
         path = os.path.expanduser(self.ca_cert)
         if not os.path.isfile(path):
             raise LLMError(f"CA-Datei nicht gefunden: {self.ca_cert}")
-        return path
+        return ca_bundle(path)
 
     def _unreachable(self, url: str, exc: requests.RequestException) -> LLMError:
         """Zertifikatsprobleme sind nicht vorübergehend (ein neuer Versuch ändert nichts), alles andere schon."""

@@ -1,4 +1,4 @@
-"""LLM-Server mit eigener Zertifizierungsstelle (llm-server: ./llm.sh cert, Datei llm-ca.crt): Der LLMClient vertraut nur der
+"""LLM-Server mit eigener Zertifizierungsstelle (llm-server: ./llm.sh cert, Datei llm-ca.crt): Der LLMClient vertraut zusätzlich zum System der
 angegebenen CA, prüft die Adresse und meldet Zertifikatsfehler verständlich. Zertifikate erzeugt die openssl-Kommandozeile
 (ohne sie werden die Tests übersprungen)."""
 import http.server
@@ -76,6 +76,13 @@ class OwnCaTest(unittest.TestCase):
         with self.assertRaises(LLMError) as ctx:
             LLMClient(self.url, "t").list_models()
         self.assertFalse(ctx.exception.transient)
+
+    def test_own_ca_is_added_to_the_system_certificates(self):
+        """Öffentliche Anbieter bleiben mit eingetragener CA erreichbar: die certifi-Liste bleibt drin, die CA kommt dazu."""
+        import requests.certs
+        bundle = Path(LLMClient(self.url, "t", str(self.dir / "ca.crt"))._verify()).read_text()
+        self.assertIn(Path(requests.certs.where()).read_text().strip()[-200:], bundle)
+        self.assertIn((self.dir / "ca.crt").read_text().strip(), bundle)
 
     def test_foreign_ca_is_rejected(self):
         with self.assertRaises(LLMError) as ctx:
