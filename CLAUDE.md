@@ -235,7 +235,7 @@ powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNa
 - Letzte Arbeiten (01.–03.12.): OCR in allen drei Fassungen (Desktop, Translator-App, Karte Translate im Chat), Fotos aufrichten (Lage/Schräglage,
   Nachbarseiten-Streifen), Prüfschritt nach der OCR (Seitenbild, Qualität, unbekannte Wörter, Korrektur); Anrede du/Sie; EPUB-Manifest; Spracherkennung.
   Details stehen oben unter **Entscheidungen** (Abschnitte OCR, Anrede, EPUB, Originalsprache).
-- Installiert: OnePlus 15 (`3B15CW00TA200000`) hat die Translator-App mit Prüfen/Reparieren und Stapel (14.12.), die Chat-App mit HTML-Lesen und MP3-Hörbuch (13.12., ohne Stapel); das Galaxy S21 (`R5CRB32BJ8V`) noch einen Stand **ohne OCR**.
+- Installiert: OnePlus 15 (`3B15CW00TA200000`) hat die Translator-App mit Prüfen/Reparieren und Stapel (14.12.), die Chat-App mit Stapel (14.12.); das Galaxy S21 (`R5CRB32BJ8V`) noch einen Stand **ohne OCR**.
   Nur auf ausdrücklichen Wunsch auf echte Geräte installieren, immer `adb -s <Seriennummer>`.
 - Testdaten (gitignored, Buchinhalt): `scantest1.pdf`, `scantest2.pdf`, `2026-12-02 Scantest/` (9 Buchfotos plus das MD-Ergebnis des Benutzers vom Handy).
 - Werkzeug: Kotlin/Python-Dateien mit mehrzeiligen Änderungen über kleine Python-Patch-Skripte (Write-Werkzeug) ändern, nicht per Bash-Heredoc
