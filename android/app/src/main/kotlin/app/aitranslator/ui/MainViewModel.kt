@@ -26,6 +26,12 @@ import app.aitranslator.core.etaText
 import app.aitranslator.core.LmStudioBackend
 import app.aitranslator.core.Languages
 import app.aitranslator.core.TranslationPipeline
+import app.aitranslator.core.Batch
+import app.aitranslator.core.runBatch
+import app.aitranslator.core.dropLegacyNotes
+import app.aitranslator.core.isOpenNote
+import app.aitranslator.core.translationProblems
+import app.aitranslator.io.TreeFiles
 import app.aitranslator.core.buildContext
 import app.aitranslator.core.parseGlossary
 import app.aitranslator.core.splitIntoChunks
@@ -110,6 +116,23 @@ data class UiState(
     val ocrVersion: Int = 0,
     /** Zählt hoch, wenn ein Übersetzungslauf nach der Texterkennung zum Prüfen in den OCR-Bildschirm wechseln soll. */
     val ocrReview: Int = 0,
+    /** Stellen mit offenem Hinweis im Export als „[PRÜFEN …]“ markieren. */
+    val markSuspect: Boolean = true,
+    /** Bildschirm „Stapel übersetzen“. */
+    val batch: BatchUi = BatchUi(),
+)
+
+/** Stapelübersetzung: Quellordner oder Dateien, Zielordner (ohne Wahl beim Ordner der Unterordner „Ordner (de)“ darin), Format, Bericht. */
+data class BatchUi(
+    val folder: Uri? = null,
+    val folderName: String = "",
+    val files: List<Uri> = emptyList(),
+    val target: Uri? = null,
+    val targetName: String = "",
+    val format: ExportFormat = ExportFormat.DOCX,
+    val recursive: Boolean = true,
+    val overwrite: Boolean = false,
+    val report: String = "",
 )
 
 /** Ergebnis der Texterkennung (im Bildschirm korrigierbar). */
@@ -307,12 +330,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     /** Führt einen Übersetzungslauf aus und sorgt für Statusanzeige, Fehlertext, Sicherung und Aufräumen. */
-    private suspend fun guarded(startStatus: String, block: suspend () -> Unit) {
+    private suspend fun guarded(startStatus: String, doneStatus: (() -> String)? = null, block: suspend () -> Unit) {
         _state.update { it.copy(running = true, status = startStatus, error = null) }
         TranslationService.start(getApplication()) // Vordergrunddienst: läuft auch bei gesperrtem Bildschirm weiter
         try {
             block()
-            _state.update { it.copy(status = "Übersetzung abgeschlossen.$imageNote") }
+            _state.update { it.copy(status = doneStatus?.invoke() ?: "Übersetzung abgeschlossen.$imageNote") }
             imageNote = ""
         } catch (e: CancellationException) {
             markLiveIncomplete("unvollständig (abgebrochen)")
@@ -943,6 +966,189 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return count
     }
 
+    // --- Prüfen und reparieren -----------------------------------------------------------------
+
+    /**
+     * Die offenen Hinweise eines Abschnitts: gespeicherte (ohne den früheren Fehlalarm beim Satzende) plus das, was die
+     * Prüfung jetzt am Text findet. Reparaturmeldungen („Repariert: …“) zählen nicht.
+     */
+    fun notesFor(section: SectionUi): List<String> =
+        if (section.live) emptyList()
+        else (dropLegacyNotes(section.warnings, section.source, section.translation).filter(::isOpenNote) +
+            translationProblems(section.source, section.translation)).distinct()
+
+    /** Abschnitte mit offenen Hinweisen (Nummer, Hinweise); nicht während eines Laufs aufrufen, die Prüfung kostet etwas. */
+    fun noteList(): List<Pair<Int, List<String>>> =
+        _state.value.sections.mapNotNull { s -> notesFor(s).takeIf { it.isNotEmpty() }?.let { s.index to it } }
+
+    fun changeMarkSuspect(value: Boolean) = _state.update { it.copy(markSuspect = value) }
+
+    /**
+     * Prüfen und reparieren: Abschnitte, bei denen Absatzzahl, Länge oder Satzende nicht zum Original passen, werden in
+     * kleinen Absatzgruppen neu übersetzt (mit dem Vorgänger als Kontext). Was dann noch nicht stimmt, bleibt als Hinweis stehen.
+     */
+    fun repair() {
+        val s = _state.value
+        if (s.running || s.sections.isEmpty()) return
+        val config = s.config
+        if (!config.isConfigured) {
+            _state.update { it.copy(message = "Bitte zuerst in den Einstellungen ein Modell wählen.") }
+            return
+        }
+        job = viewModelScope.launch {
+            var fixed = 0
+            var open = 0
+            var checked = 0
+            guarded("Prüfe die Übersetzung…", doneStatus = {
+                if (checked == 0) "Nichts Auffälliges gefunden." else "$checked Abschnitte geprüft: $fixed repariert, $open brauchen noch einen Blick."
+            }) {
+                _state.update { st -> st.copy(sections = st.sections.map { it.copy(warnings = dropLegacyNotes(it.warnings, it.source, it.translation)) }) }
+                val todo = _state.value.sections.filter { translationProblems(it.source, it.translation).isNotEmpty() }.map { it.index }
+                val terms = glossaries.load(config.glossaryName)
+                val pipeline = newPipeline(config)
+                checked = todo.size
+                try {
+                    todo.forEachIndexed { n, index ->
+                        val sections = _state.value.sections
+                        val section = sections.firstOrNull { it.index == index } ?: return@forEachIndexed
+                        _state.update { it.copy(progress = n.toFloat() / todo.size, status = "Repariere Abschnitt $index (${n + 1}/${todo.size})…") }
+                        val previous = sections.lastOrNull { it.index < index }
+                        val context = if (config.useContext && previous != null) buildContext(previous.source, previous.translation) else null
+                        val result = pipeline.repairChunk(Chunk(index, section.source), terms, context)
+                        val repaired = SectionUi(index, section.source, result.translation, result.warnings)
+                        _state.update { st -> st.copy(dirty = true, sections = st.sections.map { if (it.index == index) repaired else it }) }
+                        if (repaired.warnings.any(::isOpenNote)) open++ else fixed++
+                        scheduleSave()
+                    }
+                } finally {
+                    _state.update { st -> st.copy(progress = st.sections.size.toFloat() / st.total.coerceAtLeast(1)) }
+                }
+            }
+        }
+    }
+
+    /** Text für den Export; mit [UiState.markSuspect] steht vor Abschnitten mit offenen Hinweisen „[PRÜFEN – Abschnitt n: …]“. */
+    private fun exportContent(s: UiState): String {
+        if (!s.markSuspect) return s.sections.joinToString("\n\n") { it.translation }.trim()
+        return s.sections.joinToString("\n\n") { section ->
+            val notes = notesFor(section)
+            if (notes.isEmpty()) section.translation else "[PRÜFEN – Abschnitt ${section.index}: ${notes.joinToString("; ")}]\n\n${section.translation}"
+        }.trim()
+    }
+
+    // --- Stapelübersetzung: mehrere Dateien oder ein ganzer Ordner, ohne Eingriff je Datei -------------------------
+
+    fun chooseBatchFolder(uri: Uri) {
+        val name = runCatching { TreeFiles(getApplication<Application>().contentResolver, uri).rootName() }.getOrDefault("")
+        _state.update { it.copy(batch = it.batch.copy(folder = uri, folderName = name, files = emptyList(), report = "")) }
+    }
+
+    fun chooseBatchFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        _state.update { it.copy(batch = it.batch.copy(files = uris, folder = null, folderName = "", report = "")) }
+    }
+
+    fun chooseBatchTarget(uri: Uri?) {
+        val name = uri?.let { runCatching { TreeFiles(getApplication<Application>().contentResolver, it).rootName() }.getOrDefault("") }.orEmpty()
+        _state.update { it.copy(batch = it.batch.copy(target = uri, targetName = name)) }
+    }
+
+    fun changeBatch(format: ExportFormat? = null, recursive: Boolean? = null, overwrite: Boolean? = null) = _state.update {
+        it.copy(batch = it.batch.copy(format = format ?: it.batch.format, recursive = recursive ?: it.batch.recursive, overwrite = overwrite ?: it.batch.overwrite))
+    }
+
+    /** Wohin die Übersetzungen kommen (für die Anzeige). */
+    fun batchTargetText(): String {
+        val s = _state.value
+        val b = s.batch
+        return when {
+            b.target != null -> "Ziel: Ordner „${b.targetName}“"
+            b.folder != null -> "Ziel: Unterordner „${Batch.defaultFolderName(b.folderName, s.config.langTarget)}“ im gewählten Ordner"
+            b.files.isNotEmpty() -> "Bitte einen Zielordner wählen."
+            else -> ""
+        }
+    }
+
+    fun startBatch() {
+        val s = _state.value
+        val b = s.batch
+        if (s.running || (b.folder == null && b.files.isEmpty())) return
+        val config = s.config
+        if (!config.isConfigured) {
+            _state.update { it.copy(message = "Bitte zuerst in den Einstellungen ein Modell wählen.") }
+            return
+        }
+        if (b.folder == null && b.target == null) {
+            _state.update { it.copy(message = "Bitte einen Zielordner wählen.") }
+            return
+        }
+        val language = Languages.normalizeCode(config.langTarget)
+        val resolver = getApplication<Application>().contentResolver
+        _state.update { it.copy(batch = it.batch.copy(report = "")) }
+        job = viewModelScope.launch {
+            var summary = ""
+            guarded("Stapelübersetzung: suche Dokumente…", doneStatus = { summary }) {
+                val terms = glossaries.load(config.glossaryName) // nur das gespeicherte Glossar, keine Rückfrage
+                val target: TreeFiles
+                val base: String
+                val plan: List<Pair<String, String>>
+                val read: suspend (String) -> Pair<String, ImageCollector>
+                if (b.folder != null) {
+                    val source = TreeFiles(resolver, b.folder)
+                    target = if (b.target != null) TreeFiles(resolver, b.target) else source
+                    base = if (b.target != null) "" else Batch.defaultFolderName(source.rootName(), language)
+                    val all = withContext(Dispatchers.IO) { source.listFiles(b.recursive) }
+                    // Liegt das Ziel im Quellordner, wird es beim Suchen ausgelassen (ein zweiter Lauf läse sonst die Ergebnisse)
+                    val docs = Batch.findDocuments(all.keys.toList(), DocumentReader.SUPPORTED_EXTENSIONS, b.recursive, exclude = base.ifEmpty { null })
+                    plan = Batch.planTargets(docs, b.format.extension, language)
+                    read = { path ->
+                        withContext(Dispatchers.IO) {
+                            val collector = ImageCollector()
+                            DocumentReader.read(path.substringAfterLast('/'), source.read(all.getValue(path)), collector) to collector
+                        }
+                    }
+                } else {
+                    target = TreeFiles(resolver, b.target!!)
+                    base = ""
+                    val named = withContext(Dispatchers.IO) { b.files.associateBy { uri -> readName(uri) } }
+                    plan = Batch.planTargets(named.keys.filter { DocumentReader.extensionOf(it) in DocumentReader.SUPPORTED_EXTENSIONS }, b.format.extension, language)
+                    read = { name ->
+                        withContext(Dispatchers.IO) {
+                            val collector = ImageCollector()
+                            DocumentReader.read(name, readBytes(named.getValue(name)).second, collector) to collector
+                        }
+                    }
+                }
+                fun where(path: String) = if (base.isEmpty()) path else "$base/$path"
+                var current = ""
+                val result = runBatch(
+                    plan, config, terms, { newPipeline(it) }, read,
+                    write = { path, doc ->
+                        val title = path.substringAfterLast('/').substringBeforeLast('.').removeSuffix(Batch.languageSuffix(language))
+                        withContext(Dispatchers.IO) {
+                            target.write(where(path), b.format.mimeType) { out -> Exporters.export(b.format, doc.text, title, language, out) { doc.images.images[it] } }
+                        }
+                    },
+                    targetExists = { path -> withContext(Dispatchers.IO) { target.find(where(path)) != null } },
+                    fromFolder = b.folder != null, overwrite = b.overwrite,
+                    onProgress = { index, count, path ->
+                        current = if (index < count) "Datei ${index + 1}/$count: $path" else ""
+                        _state.update { it.copy(progress = index.toFloat() / count.coerceAtLeast(1), status = current.ifEmpty { it.status }) }
+                        TranslationService.update(getApplication(), _state.value.status, (_state.value.progress * 100).toInt())
+                    },
+                    onChunk = { done, count -> _state.update { it.copy(status = "$current – Abschnitt $done/$count") } },
+                )
+                summary = result.report().lineSequence().first()
+                _state.update { st -> st.copy(batch = st.batch.copy(report = result.report()), progress = st.sections.size.toFloat() / st.total.coerceAtLeast(1)) }
+            }
+        }
+    }
+
+    private fun readName(uri: Uri): String =
+        getApplication<Application>().contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } ?: uri.lastPathSegment.orEmpty()
+
     // --- Export ------------------------------------------------------------------------------
 
     fun suggestedFileName(format: ExportFormat): String {
@@ -952,7 +1158,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun export(format: ExportFormat, uri: Uri) {
         val s = _state.value
-        val content = s.sections.joinToString("\n\n") { it.translation }.trim()
+        val content = exportContent(s)
         if (content.isEmpty()) {
             _state.update { it.copy(message = "Es gibt noch keine Übersetzung.") }
             return

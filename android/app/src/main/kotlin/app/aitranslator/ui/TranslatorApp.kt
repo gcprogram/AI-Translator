@@ -33,6 +33,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -77,7 +78,7 @@ import app.aitranslator.core.imageIds
 import app.aitranslator.io.ExportFormat
 import kotlinx.coroutines.launch
 
-private enum class Screen { MAIN, SETTINGS, GLOSSARY, OCR }
+private enum class Screen { MAIN, SETTINGS, GLOSSARY, OCR, BATCH }
 
 @Composable
 fun TranslatorApp(vm: MainViewModel) {
@@ -112,7 +113,8 @@ fun TranslatorApp(vm: MainViewModel) {
 
     when (screen) {
         Screen.MAIN -> MainScreen(state, vm, snackbar, onSettings = { screen = Screen.SETTINGS }, onGlossary = { screen = Screen.GLOSSARY },
-            onOcr = { screen = Screen.OCR })
+            onOcr = { screen = Screen.OCR }, onBatch = { screen = Screen.BATCH })
+        Screen.BATCH -> BatchScreen(state, vm, snackbar, onBack = { screen = Screen.MAIN })
         Screen.OCR -> OcrScreen(state, vm, snackbar, onBack = { screen = Screen.MAIN }, onSettings = { screen = Screen.SETTINGS },
             onTranslate = { vm.translateOcr(); screen = Screen.MAIN })
         Screen.SETTINGS -> SettingsScreen(state, vm, snackbar, onBack = { screen = Screen.MAIN })
@@ -137,7 +139,7 @@ fun TranslatorApp(vm: MainViewModel) {
 @Composable
 private fun MainScreen(
     state: UiState, vm: MainViewModel, snackbar: SnackbarHostState,
-    onSettings: () -> Unit, onGlossary: () -> Unit, onOcr: () -> Unit,
+    onSettings: () -> Unit, onGlossary: () -> Unit, onOcr: () -> Unit, onBatch: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var showFind by remember { mutableStateOf(false) }
@@ -177,6 +179,7 @@ private fun MainScreen(
                             onClick = { menuOpen = false; showFormats = true })
                         DropdownMenuItem(text = { Text("Suchen und Ersetzen…") }, enabled = state.sections.isNotEmpty(),
                             onClick = { menuOpen = false; showFind = true })
+                        DropdownMenuItem(text = { Text("Stapel übersetzen…") }, onClick = { menuOpen = false; onBatch() })
                         DropdownMenuItem(text = { Text("Texterkennung (OCR)…") }, onClick = { menuOpen = false; onOcr() })
                         DropdownMenuItem(text = { Text("Glossar…") }, onClick = { menuOpen = false; onGlossary() })
                         DropdownMenuItem(text = { Text("Einstellungen…") }, onClick = { menuOpen = false; onSettings() })
@@ -213,6 +216,7 @@ private fun MainScreen(
             LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
 
             if (!state.running && state.pending.isNotEmpty()) ResumeCard(state, onResume = vm::resume)
+            if (!state.running && state.sections.isNotEmpty()) CheckCard(state, vm)
 
             if (state.sections.isEmpty() && state.pending.isEmpty()) {
                 Text(
@@ -264,6 +268,43 @@ private fun MainScreen(
             confirmButton = { TextButton(onClick = { pendingOpen = null; vm.translateDocument(uri) }) { Text("Ersetzen") } },
             dismissButton = { TextButton(onClick = { pendingOpen = null }) { Text("Abbrechen") } },
         )
+    }
+}
+
+/**
+ * Prüfen und reparieren: wie viele Abschnitte offene Hinweise haben (fehlende oder verschobene Absätze, auffällige Länge, Glossar …),
+ * Liste dazu, Knopf zum Neuübersetzen in kleinen Absatzgruppen und der Schalter für die „[PRÜFEN …]“-Marken im Export.
+ */
+@Composable
+private fun CheckCard(state: UiState, vm: MainViewModel) {
+    val notes = remember(state.sections) { vm.noteList() }
+    var showNotes by remember { mutableStateOf(false) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                if (notes.isEmpty()) "Prüfung: keine offenen Hinweise." else "${notes.size} Abschnitt(e) brauchen einen Blick (fehlende oder verschobene Absätze, Länge, Glossar …).",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (notes.isEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            )
+            if (notes.isNotEmpty()) {
+                TextButton(onClick = { showNotes = !showNotes }) { Text(if (showNotes) "Liste ausblenden" else "Liste anzeigen") }
+                if (showNotes) {
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            notes.forEach { (index, list) -> Text("Abschnitt $index: " + list.joinToString("; "), style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = vm::repair) { Text("Prüfen und reparieren") }
+            }
+            Text("Übersetzt auffällige Abschnitte in kleinen Absatzgruppen neu (auch ältere). Das dauert, wie die Übersetzung selbst.", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Switch(checked = state.markSuspect, onCheckedChange = vm::changeMarkSuspect)
+                Text("Offene Hinweise im Export als „[PRÜFEN …]“ markieren", style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 

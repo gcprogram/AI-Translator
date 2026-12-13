@@ -34,8 +34,9 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   frühere Fehlalarm löste jedes Mal einen zweiten Durchlauf aus). Passt die Absatzzahl nicht (Modell verschluckt/verschiebt/erfindet Absätze,
   am echten Buch bei ca. 5 % der Abschnitte), wird der Abschnitt gezielt in Absatzgruppen (höchstens 5 Absätze/900 Zeichen, Vorgängergruppe als
   Kontext) neu übersetzt, bei Misserfolg Absatz für Absatz; gelang es, steht „Repariert: …“ (kein offener Mangel, `is_open_note`), sonst bleibt
-  ein Hinweis mit Anhaltspunkt aus dem Original (Anfang/Ende). Die Android-App hat dazu den Knopf „Prüfen und reparieren“ (alle Abschnitte,
-  auch alte), eine Hinweisliste und optional „[PRÜFEN …]“-Marken im Export; **am Desktop fehlen Knopf und Marken noch** (nur die Prüfung im Lauf).
+  ein Hinweis mit Anhaltspunkt aus dem Original (Anfang/Ende). Beide Apps (Chat-App, Karte Translate; Translator-App unter `android/`
+  seit 14.12., vorher fehlte ihr die ganze Prüfung/Reparatur) haben dazu den Knopf „Prüfen und reparieren“ (alle Abschnitte, auch alte), eine Hinweisliste und
+  „[PRÜFEN …]“-Marken im Export (Schalter); **am Desktop fehlen Knopf und Marken noch** (nur die Prüfung im Lauf). Mit „Fortsetzen“ (abgebrochene Läufe) hat das nichts zu tun.
 - **Sicherungsdatei** (`translator/session.py`, Knöpfe „Sitzung speichern…/laden…“): ZIP `*.aitrans.zip` mit `session.json` (Abschnitte, offene Abschnitte,
   Sprachen, Glossar, Version 1) und `images/<Nr>.<Endung>`; **dasselbe Format** wie `SessionFile.kt` in AI-Chat-MCP (Handy ↔ PC fortsetzen).
   `core/src/test/resources/session_from_desktop.aitrans.zip` dort ist eine von Python geschriebene Datei, die der Kotlin-Test liest. Formatänderung = Version erhöhen.
@@ -70,7 +71,10 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   in der Zielsprache. **Glossar** nur aus der Datei (kein KI-Vorschlag/keine Rückfrage). Je Datei die normale Pipeline (Spracherkennung, Kontext, Prüfen/Reparieren, Pronomen,
   Bilder); Hinweise im Bericht = offene Hinweise je Abschnitt (`is_open_note`) plus nicht ladbare Bilder. Ein Fehler hält den Lauf nicht an, ein nach allen Wiederholungen
   nicht erreichbarer Server (`LLMError.transient`) schon („Lauf angehalten“). Abbrechen wirkt mitten in der Datei (Streaming), die halbe Datei wird nicht gespeichert.
-  Lokales Modell: `gui.prepare_config` startet llama-server auch für den Stapel. Hauptfenster und Stapel sperren sich gegenseitig. Nur mit Fake-Modell geprüft.
+  Lokales Modell: `gui.prepare_config` startet llama-server auch für den Stapel. Hauptfenster und Stapel sperren sich gegenseitig. **Echt geprüft (14.12.)** am Desktop gegen den llm-server (`translategemma:12b`, Chat-Schnittstelle, eigene CA): Ordner mit MD, TXT in Unterordner
+  und deutscher Notiz → 2 übersetzt, Notiz „schon in der Zielsprache“ übersprungen, Text gut (Anführungszeichen kamen als "…" statt „…“), ca. 60–100 s je kurzer Datei.
+  Nicht geprüft: Abbrechen und langer Lauf am echten Server. **Translator-App** (`android/`, 14.12.): Menü → „Stapel übersetzen…“ (`ui/BatchScreen.kt`, `MainViewModel.startBatch`,
+  `core/Batch.kt`, `io/TreeFiles.kt`, Test `BatchTest`), gleiches Verhalten wie die Chat-App; KI-Glossarvorschläge (Karte zum Bestätigen, nur Chat-Modelle) entfallen im Stapel. Nur kompiliert und JVM-Tests.
 - **HTML lesen** (`.html`/`.htm`; `documents._read_html`, Kotlin `DocumentReader.readHtml` in App und Chat, Tests `tests/test_html.py`, `HtmlReaderTest.kt`):
   Datei übersetzen, Umwandeln, Ordner umwandeln, Dateiwähler der Apps (`*/*`). Wiederverwendet den EPUB-Kapitelleser (`_epub_tags`/`epubTags`, Tag-Schleife jetzt
   `_html_blocks`/`htmlBlocks` für beide). Vorher wird die Seite bereinigt (`_html_content`/`htmlContent`): `script/style/nav/aside/form/…` weg, verborgene Teile
@@ -83,7 +87,8 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Nicht übernommen: Tabellenzellen ohne `<p>` (`td`), `figcaption`, `srcset`/`data-src` (Lazy Loading).
 - **DOCX-Export, JPEG mit Farbprofil** (`exporters._docx_image_data`): python-docx erkennt JPEG nur mit JFIF-/Exif-Kopf; Bilder, die mit einem ICC-Profil (APP2)
   beginnen (häufig im Netz, auch in EPUBs), fehlten bisher still in der DOCX. Jetzt wird ein JFIF-Kopf vorangestellt (verlustfrei). Kotlin war nicht betroffen.
-- **Prüfen und reparieren:** Knopf nur in der Android-App (Karte Translate in AI-Chat-MCP). Am Desktop läuft die Reparatur nur automatisch im Lauf (`repair`-Pfad in `pipeline.py`).
+- **Prüfen und reparieren:** Knopf in beiden Apps (Chat-App: Karte Translate; Translator-App: Karte „Prüfung“ unter dem Status, `MainViewModel.repair`, Pipeline jetzt
+  1:1 wie in AI-Chat-MCP, Test `RepairTest`). Am Desktop läuft die Reparatur nur automatisch im Lauf (`repair`-Pfad in `pipeline.py`).
 - **Glossar** (Datei `Begriff: Übersetzung`, Dialog „Glossar…“, `config.glossary_path`) gilt für alle Modelle. Nur Begriffe, die im
   Abschnitt vorkommen, kommen als Satz in den Gemma-Prompt bzw. System-Prompt; fehlt die Übersetzung im Ergebnis, gibt es
   einen Hinweis (und einen Wiederholversuch). TranslateGemma schlägt keine Begriffe vor (kein Chat-Modell), dort pflegt man sie selbst.
@@ -217,13 +222,13 @@ powershell -File scripts/build_exe.ps1 [-Clean] [-Test] [-NoTessdata]   # dist\A
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 254 JVM-Tests
+./gradlew testDebugUnitTest            # 273 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 255 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNative] [-Clean]   # Windows: Debug-APK (nur arm64), optional installieren
 ```
 
 ## Stand und Übergabe (03.12.2026)
-- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün (13.12.): Python 287, Android-JVM 254, Chat-Kern 668; Gerätetests zuletzt 253 (03.12., 2 übersprungen:
+- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün (14.12.): Python 287, Android-JVM 273, Chat-Kern 668; Gerätetests zuletzt 253 (03.12., 2 übersprungen:
   echte Scans/Fotos nur mit Dateien in `/data/local/tmp`), nach HTML-Leser nicht erneut auf dem Emulator gelaufen.
 - 13.12.: HTML lesen (alle drei Fassungen), Ordner umwandeln (Desktop), JPEG-Fix im DOCX-Export, Stapelübersetzung (Desktop und Chat-App; siehe Entscheidungen).
 - 03.12. abends: Handytest des Prüfschritts ausgewertet und behoben (siehe OCR → „Handytest 03.12.“), BOS geprüft (kein `<bos>` im Prompt).
@@ -266,10 +271,8 @@ powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNa
    Buchstaben im Schatten am Bundsteg fehlen. Lösungsansatz offen (Zeilen-Kurven schätzen und Streifen einzeln geraderücken).
 9. **Desktop:** Knopf „Prüfen und reparieren“ (alle Abschnitte, auch alte) und „[PRÜFEN …]“-Marken im Export fehlen noch (gibt es nur in der Android-App).
    „Umwandeln“ gibt es dagegen nur am Desktop, nicht in den Apps.
-9a. **Stapelübersetzung in der eigenständigen Translator-App (`android/`) fehlt** (gibt es am Desktop und in der Chat-App). Bewusst nicht nachgezogen: dieser App fehlt
-    schon Prüfen/Reparieren (`REPAIRED_PREFIX`/`is_open_note`), auf das der Bericht aufbaut. Vorgehen: `Batch.kt`/`BatchTest.kt` und `TreeFiles.kt` aus AI-Chat-MCP übernehmen
-    (Paket `app.aitranslator`, `Config` statt `TranslateConfig`, `LlmException` statt `TranslationException`), Zustand in `UiState`, Menüeintrag in `TranslatorApp.kt`.
-    Außerdem am echten Modell prüfen: Stapel am Desktop mit LM Studio (mehrere Bücher, Bericht, Abbrechen).
+9a. **Am Gerät prüfen (Translator-App und Chat-App):** Stapel mit echtem Ordner (SAF, Unterordner anlegen, überschreiben), „Prüfen und reparieren“ in der Translator-App.
+    Die Translator-App hatte bis 14.12. keine Prüfung/Reparatur: Übersetzungen von dort können verschluckte/verschobene Absätze enthalten, ohne Hinweis → mit dem neuen Knopf nachprüfen.
 10. **Exe mit OCR**: gebaut am 13.12. (`scripts/build_exe.ps1 -Clean -Test`, 113 MB, `tessdata/` daneben kopiert), startet und zeigt das Fenster.
     Noch nicht in der Exe ausprobiert: eine echte Texterkennung (numpy/Tesseract im gepackten Programm), Umwandeln, Ordner umwandeln.
 11. Kleinigkeiten: Bild-Download aus EPUB/DOCX nur im Code abschaltbar (`download=False`), nicht in den Einstellungen; Prompt-Sätze für Pronomen und

@@ -15,7 +15,73 @@ val CONNECTION_RETRY_DELAYS_MS = listOf(3_000L, 10_000L, 30_000L)
 
 /** Umfang des Vorgängertextes, der als Kontext mitgeschickt wird. */
 const val CONTEXT_CHARS = 1200
-private const val TERMINAL_PUNCTUATION = ".!?;:…»«\"”’)。！？」』"
+/** Schlusszeichen eines Satzes; „“ und ‚‘ gehören dazu (deutsche Anführungszeichen enden mit “ bzw. ‘). */
+private const val TERMINAL_PUNCTUATION = ".!?;:…»«\"“”‘’)。！？」』"
+private const val GROUP_MAX_PARAGRAPHS = 5
+private const val GROUP_MAX_CHARS = 900
+private const val MIN_RATIO_CHARS = 80
+private const val MIN_LENGTH_RATIO = 0.35
+private const val MAX_LENGTH_RATIO = 3.0
+private const val REFERENCE_CHARS = 40
+
+/** Vorsilbe eines Hinweises, der eine erfolgreiche automatische Reparatur meldet (kein offener Mangel). */
+const val REPAIRED_PREFIX = "Repariert: "
+
+/** Offene Hinweise sind die, die noch geprüft werden müssen (nicht die Reparaturmeldungen). */
+fun isOpenNote(note: String): Boolean = !note.startsWith(REPAIRED_PREFIX)
+
+/** Hinweis der alten Prüfung, der bei deutschen Anführungszeichen fälschlich auslöste. */
+private const val LEGACY_TERMINAL_NOTE = "Übersetzung endet ohne Satzzeichen"
+
+private fun String.endsTerminal(): Boolean =
+    trimEnd().trimEnd('*', '_').lastOrNull()?.let { it in TERMINAL_PUNCTUATION } ?: false
+
+/** „Anfang …“ bis „… Ende“ eines Textes: Anhaltspunkt, um die Stelle im Original wiederzufinden. */
+fun passageReference(source: String): String {
+    val paragraphs = splitParagraphs(removeImageTokens(source))
+    if (paragraphs.isEmpty()) return ""
+    fun shorten(text: String, start: Boolean) = text.replace(Regex("\\s+"), " ").let {
+        if (it.length <= REFERENCE_CHARS) it else if (start) it.take(REFERENCE_CHARS) + "…" else "…" + it.takeLast(REFERENCE_CHARS)
+    }
+    return "„${shorten(paragraphs.first(), true)}“ … „${shorten(paragraphs.last(), false)}“"
+}
+
+/**
+ * Zuordnungsfehler: Original und Übersetzung haben nicht gleich viele Absätze (Absätze verschluckt, verschoben oder
+ * dazuerfunden). Dann stimmen die Stellen nicht mehr überein, auch wenn die Übersetzung flüssig klingt.
+ */
+internal fun structureProblem(source: String, translation: String): String? {
+    val src = splitParagraphs(removeImageTokens(source))
+    val out = splitParagraphs(removeImageTokens(translation))
+    if (src.isEmpty() || src.size == out.size) return null
+    return "Absatzzahl weicht ab (Original ${src.size}, Übersetzung ${out.size}) - Original ${passageReference(source)}"
+}
+
+/**
+ * Prüft eine fertige Übersetzung gegen ihr Original: leer, Absatzzahl, auffällige Absatzlängen, Satzende.
+ * Die Liste ist leer, wenn nichts auffällt.
+ */
+fun translationProblems(source: String, translation: String): List<String> {
+    if (translation.isBlank()) return listOf("Leere Antwort")
+    val problems = mutableListOf<String>()
+    structureProblem(source, translation)?.let { problems += it }
+    if (problems.isEmpty()) {
+        val src = splitParagraphs(removeImageTokens(source))
+        val out = splitParagraphs(removeImageTokens(translation))
+        val odd = src.indices.firstOrNull { i ->
+            src[i].length >= MIN_RATIO_CHARS && (out[i].length.toDouble() / src[i].length).let { it < MIN_LENGTH_RATIO || it > MAX_LENGTH_RATIO }
+        }
+        if (odd != null) {
+            problems += "Absatz ${odd + 1} hat eine auffällige Länge (Original ${src[odd].length}, Übersetzung ${out[odd].length} Zeichen) - Original „${src[odd].take(REFERENCE_CHARS)}…“"
+        }
+    }
+    if (source.endsTerminal() && !translation.endsTerminal()) problems += "Übersetzung endet ohne Satzzeichen - evtl. unvollständig"
+    return problems
+}
+
+/** Alte Hinweise bereinigen: der frühere „endet ohne Satzzeichen“-Alarm war bei deutschen Anführungszeichen falsch. */
+fun dropLegacyNotes(notes: List<String>, source: String, translation: String): List<String> =
+    if (source.endsTerminal() && !translation.endsTerminal()) notes else notes.filterNot { it.startsWith(LEGACY_TERMINAL_NOTE) }
 
 /** Ergebnis eines Abschnitts. [warnings] sind für den Benutzer bestimmt (Hinweisliste). */
 data class ChunkResult(
@@ -128,7 +194,62 @@ class TranslationPipeline(
     private fun withPronounsFixed(source: String, text: String, warnings: List<String>): Pair<String, List<String>> {
         if (!config.checkPronouns) return text to warnings
         val (fixed, count) = fixPronouns(source, text, config.langSource, config.langTarget)
-        return if (count == 0) text to warnings else fixed to (warnings + "$count Pronomen angepasst (er → sie)")
+        return if (count == 0) text to warnings else fixed to (warnings + (REPAIRED_PREFIX + "$count Pronomen angepasst (er → sie)"))
+    }
+
+    /**
+     * Übersetzt einen Abschnitt neu und sichert die Zuordnung: in kleinen Absatzgruppen, jede Gruppe mit dem Ergebnis
+     * der vorigen als Kontext. Stimmt eine Gruppe nicht, wird sie Absatz für Absatz übersetzt. Für den Knopf
+     * „Prüfen und reparieren“; [context] ist der Kontext vom Vorgängerabschnitt (oder null).
+     */
+    suspend fun repairChunk(chunk: Chunk, glossary: Map<String, String>, context: Context? = null): ChunkResult {
+        val split = extractImages(chunk.text)
+        if (split.text.isBlank()) return ChunkResult(chunk.index, chunk.text, reinsertImages("", split))
+        val text = translateInGroups(split.text, glossary, context)
+        val warnings = check(split.text, Completion(text, "stop"), relevantTerms(glossary, split.text)).toMutableList()
+        if (warnings.none { it.startsWith("Absatzzahl") }) warnings.add(0, REPAIRED_PREFIX + "Abschnitt in kleinen Gruppen neu übersetzt")
+        val (fixedText, allWarnings) = withPronounsFixed(split.text, text, warnings)
+        return ChunkResult(chunk.index, chunk.text, reinsertImages(restoreHeadings(split.text, fixedText), split), allWarnings)
+    }
+
+    /** Teilt die Absätze in Gruppen (höchstens [GROUP_MAX_PARAGRAPHS] Absätze und etwa [GROUP_MAX_CHARS] Zeichen). */
+    private fun paragraphGroups(paragraphs: List<String>): List<List<String>> {
+        val groups = mutableListOf<MutableList<String>>()
+        var size = 0
+        for (paragraph in paragraphs) {
+            val current = groups.lastOrNull()
+            if (current == null || current.size >= GROUP_MAX_PARAGRAPHS || size + paragraph.length > GROUP_MAX_CHARS) {
+                groups.add(mutableListOf(paragraph))
+                size = paragraph.length
+            } else {
+                current.add(paragraph)
+                size += paragraph.length
+            }
+        }
+        return groups
+    }
+
+    private suspend fun translateInGroups(text: String, glossary: Map<String, String>, context: Context?): String {
+        var rolling = context
+        val outputs = mutableListOf<String>()
+        for (group in paragraphGroups(splitParagraphs(text))) {
+            val source = group.joinToString("\n\n")
+            var out = generate(source, relevantTerms(glossary, source), rolling, temperature = 0.0).text
+            if (group.size > 1 && structureProblem(source, out) != null) {
+                // Die Gruppe passt nicht: Absatz für Absatz, dann ist die Zuordnung gesichert
+                val single = mutableListOf<String>()
+                var inner = rolling
+                for (paragraph in group) {
+                    val one = generate(paragraph, relevantTerms(glossary, paragraph), inner, temperature = 0.0).text
+                    single.add(one)
+                    inner = if (config.useContext) buildContext(paragraph, one) else null
+                }
+                out = single.joinToString("\n\n")
+            }
+            outputs.add(out)
+            rolling = if (config.useContext) buildContext(source, out) else null
+        }
+        return outputs.joinToString("\n\n")
     }
 
     private suspend fun translateText(
@@ -156,6 +277,13 @@ class TranslationPipeline(
             }
         }
 
+        // Absätze verschluckt/verschoben: eine Wiederholung hilft selten, gezielt in kleinen Gruppen neu übersetzen
+        val structure = structureProblem(text, completion.text)
+        if (structure != null && completion.finishReason != "length") {
+            val repaired = translateInGroups(text, glossary, context)
+            val rest = check(text, Completion(repaired, "stop"), terms)
+            return repaired to if (rest.any { it.startsWith("Absatzzahl") }) rest else listOf(REPAIRED_PREFIX + structure) + rest
+        }
         val warnings = check(text, completion, terms)
         if (warnings.isNotEmpty() && completion.finishReason != "length") {
             val retry = generate(text, terms, context, temperature = RETRY_TEMPERATURE)
@@ -211,16 +339,10 @@ class TranslationPipeline(
     private fun check(source: String, completion: Completion, terms: Map<String, String>): List<String> {
         val warnings = mutableListOf<String>()
         if (completion.finishReason == "length") warnings.add("Ausgabe abgeschnitten (Token-Limit)")
-        if (completion.text.isEmpty()) {
-            warnings.add("Leere Antwort")
-        } else if (endsTerminal(source) && !endsTerminal(completion.text)) {
-            warnings.add("Übersetzung endet ohne Satzzeichen - evtl. unvollständig")
-        }
+        warnings += translationProblems(source, completion.text)
         if (completion.text.isNotEmpty()) {
             warnings += missingTerms(terms, completion.text).map { "Glossar nicht eingehalten: $it → ${terms.getValue(it)}" }
         }
         return warnings
     }
-
-    private fun endsTerminal(text: String): Boolean = text.trimEnd().lastOrNull()?.let { it in TERMINAL_PUNCTUATION } ?: false
 }
