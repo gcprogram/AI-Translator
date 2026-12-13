@@ -61,6 +61,16 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   Word-Sperrdateien `~$…` fallen weg. Fehler je Datei halten den Lauf nicht an; Abbrechen wirkt vor der nächsten Datei. Am Ende im Dialog: Zahlen, Fehler, nicht
   gefundene Bilder, Übersprungenes. Der Arbeits-Thread darf den Dialog nicht halten, und vor dem Start läuft `gc.collect()`: sonst gibt die Speicherbereinigung
   Tk-Variablen im falschen Thread frei („Tcl_AsyncDelete“, im Testlauf aufgetreten). Geprüft an einem kleinen Ordner (HTML mit Bildordner, MD, TXT, EPUB, PDF, defekte DOCX).
+- **Stapelübersetzung** (13.12.; Desktop: Knopf „Stapel übersetzen…“, `batch_dialog.BatchDialog`; Logik ohne GUI `translator/batch.py`: `plan_batch`, `translate_document`,
+  `batch_translate` → `BatchResult.report()`; Tests `tests/test_batch.py` mit Fake-Modell, `test_gui_ocr.py`; Chat-App: Karte Translate, Kern `Batch.kt`, Tests `BatchTest` 1:1):
+  eine Datei oder ein ganzer Ordner wird ohne Eingriff je Datei übersetzt und gespeichert. Ordnersuche/Zielplanung von „Ordner umwandeln“ (`find_documents`, `plan_targets(suffix=)`).
+  Festlegungen: **Zielformat** wählbar, Standard DOCX; **Dateiname** „Name (de).docx“ (Zielsprache in Klammern; Kollision „a (html) (de).docx“); **Zielordner** bei einem Ordner
+  daneben „Ordner (de)“ (am Handy darin, die App darf nur dort schreiben; wird beim Suchen ausgelassen), bei einer Datei derselbe Ordner; Unterordner gespiegelt; vorhandene
+  Ziele bleiben ohne Häkchen „überschreiben“; Dateien „… (de)“ gelten als frühere Übersetzung. **Übersprungen mit Grund statt OCR-Rückfrage:** Dokumente ohne Text, schon
+  in der Zielsprache. **Glossar** nur aus der Datei (kein KI-Vorschlag/keine Rückfrage). Je Datei die normale Pipeline (Spracherkennung, Kontext, Prüfen/Reparieren, Pronomen,
+  Bilder); Hinweise im Bericht = offene Hinweise je Abschnitt (`is_open_note`) plus nicht ladbare Bilder. Ein Fehler hält den Lauf nicht an, ein nach allen Wiederholungen
+  nicht erreichbarer Server (`LLMError.transient`) schon („Lauf angehalten“). Abbrechen wirkt mitten in der Datei (Streaming), die halbe Datei wird nicht gespeichert.
+  Lokales Modell: `gui.prepare_config` startet llama-server auch für den Stapel. Hauptfenster und Stapel sperren sich gegenseitig. Nur mit Fake-Modell geprüft.
 - **HTML lesen** (`.html`/`.htm`; `documents._read_html`, Kotlin `DocumentReader.readHtml` in App und Chat, Tests `tests/test_html.py`, `HtmlReaderTest.kt`):
   Datei übersetzen, Umwandeln, Ordner umwandeln, Dateiwähler der Apps (`*/*`). Wiederverwendet den EPUB-Kapitelleser (`_epub_tags`/`epubTags`, Tag-Schleife jetzt
   `_html_blocks`/`htmlBlocks` für beide). Vorher wird die Seite bereinigt (`_html_content`/`htmlContent`): `script/style/nav/aside/form/…` weg, verborgene Teile
@@ -200,7 +210,7 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 ## Tests / Start
 ```bash
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
-set PYTHONPATH=. && python -m unittest discover -s tests      # 277 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
+set PYTHONPATH=. && python -m unittest discover -s tests      # 287 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
 powershell -File scripts/build_exe.ps1 [-Clean] [-Test] [-NoTessdata]   # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 113 MB); installiert requirements.txt,
                                                                     # kopiert tessdata\ daneben; -Clean löscht nur build\ und die Exe, nie config.json/engine\/models\ in dist\
@@ -213,9 +223,9 @@ powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNa
 ```
 
 ## Stand und Übergabe (03.12.2026)
-- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün (13.12.): Python 277, Android-JVM 254, Chat-Kern 650; Gerätetests zuletzt 253 (03.12., 2 übersprungen:
+- Alles committet und gepusht (dieses Repo und AI-Chat-MCP). Grün (13.12.): Python 287, Android-JVM 254, Chat-Kern 668; Gerätetests zuletzt 253 (03.12., 2 übersprungen:
   echte Scans/Fotos nur mit Dateien in `/data/local/tmp`), nach HTML-Leser nicht erneut auf dem Emulator gelaufen.
-- 13.12.: HTML lesen (alle drei Fassungen), Ordner umwandeln (Desktop), JPEG-Fix im DOCX-Export (siehe Entscheidungen).
+- 13.12.: HTML lesen (alle drei Fassungen), Ordner umwandeln (Desktop), JPEG-Fix im DOCX-Export, Stapelübersetzung (Desktop und Chat-App; siehe Entscheidungen).
 - 03.12. abends: Handytest des Prüfschritts ausgewertet und behoben (siehe OCR → „Handytest 03.12.“), BOS geprüft (kein `<bos>` im Prompt).
 - Letzte Arbeiten (01.–03.12.): OCR in allen drei Fassungen (Desktop, Translator-App, Karte Translate im Chat), Fotos aufrichten (Lage/Schräglage,
   Nachbarseiten-Streifen), Prüfschritt nach der OCR (Seitenbild, Qualität, unbekannte Wörter, Korrektur); Anrede du/Sie; EPUB-Manifest; Spracherkennung.
@@ -256,6 +266,10 @@ powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNa
    Buchstaben im Schatten am Bundsteg fehlen. Lösungsansatz offen (Zeilen-Kurven schätzen und Streifen einzeln geraderücken).
 9. **Desktop:** Knopf „Prüfen und reparieren“ (alle Abschnitte, auch alte) und „[PRÜFEN …]“-Marken im Export fehlen noch (gibt es nur in der Android-App).
    „Umwandeln“ gibt es dagegen nur am Desktop, nicht in den Apps.
+9a. **Stapelübersetzung in der eigenständigen Translator-App (`android/`) fehlt** (gibt es am Desktop und in der Chat-App). Bewusst nicht nachgezogen: dieser App fehlt
+    schon Prüfen/Reparieren (`REPAIRED_PREFIX`/`is_open_note`), auf das der Bericht aufbaut. Vorgehen: `Batch.kt`/`BatchTest.kt` und `TreeFiles.kt` aus AI-Chat-MCP übernehmen
+    (Paket `app.aitranslator`, `Config` statt `TranslateConfig`, `LlmException` statt `TranslationException`), Zustand in `UiState`, Menüeintrag in `TranslatorApp.kt`.
+    Außerdem am echten Modell prüfen: Stapel am Desktop mit LM Studio (mehrere Bücher, Bericht, Abbrechen).
 10. **Exe mit OCR**: gebaut am 13.12. (`scripts/build_exe.ps1 -Clean -Test`, 113 MB, `tessdata/` daneben kopiert), startet und zeigt das Fenster.
     Noch nicht in der Exe ausprobiert: eine echte Texterkennung (numpy/Tesseract im gepackten Programm), Umwandeln, Ordner umwandeln.
 11. Kleinigkeiten: Bild-Download aus EPUB/DOCX nur im Code abschaltbar (`download=False`), nicht in den Einstellungen; Prompt-Sätze für Pronomen und
@@ -271,4 +285,4 @@ powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNa
 `prompts.py` · `glossary.py` · `exporters.py` (Blöcke → TXT/MD/DOCX/PDF/EPUB) · `convert.py` (Datei/Ordner umwandeln) · `config.py` · `gui.py` (Worker-Thread → Queue → GUI;
 Original | Übersetzung nebeneinander, Abschnittsmarken `sec<n>` als Tk-Marks) · `dialogs.py` (Glossar-Editor, Suchen/Ersetzen, Modelle) · `ocr.py` (Erkennung, Aufrichten, Abbildungen) · `ocr_layout.py` (Zeilen → Fließtext) ·
 `ocr_check.py` (Wörterlisten, Qualität, `locate`) · `ocr_dialog.py` (OCR-Fenster mit Prüfansicht, Umwandeln) · `langdetect.py` · `pronouns.py` · `address.py` ·
-`session.py` · `engine.py`/`catalog.py` (lokaler llama-server). Nicht getestet: echte LM-Studio-Antworten und das Aussehen der GUI im Alltag.
+`session.py` · `engine.py`/`catalog.py` (lokaler llama-server) · `batch.py`/`batch_dialog.py` (Stapelübersetzung). Nicht getestet: echte LM-Studio-Antworten und das Aussehen der GUI im Alltag.
