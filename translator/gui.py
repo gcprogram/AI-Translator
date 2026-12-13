@@ -11,6 +11,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
 from .address import ADDRESS_AUTO, ADDRESS_DU, ADDRESS_SIE
+from .batch_dialog import BatchDialog
 from .chunking import Chunk, split_into_chunks
 from .config import APP_DIR, BACKEND_LOCAL, BACKEND_SERVER, Config, normalize_server_url
 from .documents import SUPPORTED_EXTENSIONS, read_document
@@ -41,6 +42,25 @@ class ReviewRequested(Exception):
         self.result, self.images, self.path = result, images, path
 
 
+def prepare_config(config: Config, local: LocalServer, cancel: threading.Event, on_status) -> Config:
+    """Bei einem lokalen Modell: llama-server starten (falls nötig) und die Einstellungen auf dessen Adresse stellen.
+    Läuft im Worker-Thread, das Laden eines großen Modells dauert."""
+    if not config.is_local:
+        return config
+    exe = engine_exe()
+    if exe is None:
+        raise ValueError("Das Programm llama-server fehlt. Einstellungen → „Modelle herunterladen…“.")
+    path = model_path(config.local_model)
+    if not config.local_model or not path.is_file():
+        raise ValueError(f"Das lokale Modell „{config.local_model}“ fehlt. Einstellungen → „Modelle herunterladen…“.")
+    url = local.ensure(exe, path, cancel, on_status=on_status)
+    return dataclasses.replace(config, server_url=url, model=config.local_model, api_key="", ca_cert="")
+
+
+def make_pipeline(config: Config, on_retry=None) -> TranslationPipeline:
+    return TranslationPipeline(LLMClient(config.base_url, config.api_key, config.ca_cert), config, on_retry=on_retry)
+
+
 class TranslatorApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -51,6 +71,7 @@ class TranslatorApp:
         self.settings_win: tk.Toplevel | None = None
         self.model_combo: ttk.Combobox | None = None
         self.local = LocalServer(log_path=APP_DIR / "llama-server.log")  # llama-server für lokale Modelle, startet erst bei Bedarf
+        self.batch: BatchDialog | None = None  # Dialog „Stapel übersetzen“ (läuft unabhängig vom Hauptfenster)
 
         self.sections: list[int] = []  # Abschnittsnummern in Reihenfolge; Marke 'sec<n>' in beiden Textfeldern
         self.warning_sections: list[int] = []  # Abschnitt je Zeile der Hinweisliste
@@ -91,6 +112,7 @@ class TranslatorApp:
         bar.pack(fill=tk.X)
         self.open_btn = ttk.Button(bar, text="Datei übersetzen…", command=self.open_file)
         self.open_btn.pack(side=tk.LEFT)
+        ttk.Button(bar, text="Stapel übersetzen…", command=self.open_batch).pack(side=tk.LEFT, padx=(4, 0))
         self.cancel_btn = ttk.Button(bar, text="Abbrechen", command=self.cancel.set, state=tk.DISABLED)
         self.cancel_btn.pack(side=tk.LEFT, padx=4)
         self.resume_btn = ttk.Button(bar, text="Fortsetzen", command=self.resume, state=tk.DISABLED)
@@ -184,6 +206,9 @@ class TranslatorApp:
         if self.worker is not None and self.worker.is_alive():
             messagebox.showwarning("Läuft noch", "Es läuft gerade eine Übersetzung.")
             return
+        if self.batch is not None and self.batch.running():
+            messagebox.showwarning("Läuft noch", "Es läuft gerade eine Stapelübersetzung.")
+            return
         if not self.config.active_model:
             messagebox.showwarning("Kein Modell", "Bitte zuerst in den Einstellungen ein Modell wählen.")
             return
@@ -199,6 +224,24 @@ class TranslatorApp:
         config = self.run_config = dataclasses.replace(self.config)  # Schnappschuss für den Worker
         self.worker = threading.Thread(target=self._guarded, args=(self._load_and_translate, path, config, text), daemon=True)
         self.worker.start()
+
+    def open_batch(self) -> None:
+        """Dialog „Stapel übersetzen“: eine Datei oder einen Ordner ohne Eingriff je Datei übersetzen und speichern."""
+        if self.batch is not None and self.batch.win.winfo_exists():
+            self.batch.win.lift()
+            return
+        local = self.local  # der Arbeits-Thread des Dialogs darf das Hauptfenster nicht halten
+
+        def can_start() -> str:
+            if self.worker is not None and self.worker.is_alive():
+                return "Im Hauptfenster läuft gerade eine Übersetzung."
+            if not self.config.active_model:
+                return "Bitte zuerst in den Einstellungen ein Modell wählen."
+            return ""
+
+        self.batch = BatchDialog(self.root, lambda: dataclasses.replace(self.config),
+                                 lambda config, cancel, status: prepare_config(config, local, cancel, status),
+                                 make_pipeline, can_start)
 
     def open_ocr(self) -> None:
         OcrDialog(self.root, self.config, on_translate=self.translate_text)
@@ -410,8 +453,7 @@ class TranslatorApp:
         self.events.put((kind, *payload))
 
     def _make_pipeline(self, config: Config) -> TranslationPipeline:
-        return TranslationPipeline(LLMClient(config.base_url, config.api_key, config.ca_cert), config,
-                                   on_retry=lambda attempt, reason: self._emit("retry", attempt, reason))
+        return make_pipeline(config, on_retry=lambda attempt, reason: self._emit("retry", attempt, reason))
 
     def _guarded(self, work, *args) -> None:
         try:
@@ -427,18 +469,7 @@ class TranslatorApp:
             self._emit("error", str(exc))
 
     def _prepare(self, config: Config) -> Config:
-        """Bei einem lokalen Modell: llama-server starten (falls nötig) und die Einstellungen auf dessen Adresse stellen.
-        Läuft im Worker-Thread, das Laden eines großen Modells dauert."""
-        if not config.is_local:
-            return config
-        exe = engine_exe()
-        if exe is None:
-            raise ValueError("Das Programm llama-server fehlt. Einstellungen → „Modelle herunterladen…“.")
-        path = model_path(config.local_model)
-        if not config.local_model or not path.is_file():
-            raise ValueError(f"Das lokale Modell „{config.local_model}“ fehlt. Einstellungen → „Modelle herunterladen…“.")
-        url = self.local.ensure(exe, path, self.cancel, on_status=lambda text: self._emit("status", text))
-        return dataclasses.replace(config, server_url=url, model=config.local_model, api_key="", ca_cert="")
+        return prepare_config(config, self.local, self.cancel, lambda text: self._emit("status", text))
 
     def _load_and_translate(self, path: str | None, config: Config, text: str | None = None) -> None:
         config = self._prepare(config)

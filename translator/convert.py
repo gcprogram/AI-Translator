@@ -86,18 +86,19 @@ def find_documents(source_dir: Path | str, recursive: bool = True, exclude: Path
     return sorted(found, key=lambda p: [part.lower() for part in p.relative_to(source_dir).parts])
 
 
-def plan_targets(files: list[Path], source_dir: Path | str, target_dir: Path | str, extension: str) -> list[tuple[Path, Path]]:
+def plan_targets(files: list[Path], source_dir: Path | str, target_dir: Path | str, extension: str,
+                 suffix: str = "") -> list[tuple[Path, Path]]:
     """Zieldatei je Quelle, Unterordner gespiegelt. Ergäben zwei Quellen dieselbe Zieldatei („a.md“ und „a.html“), bekommt die
-    spätere die alte Endung in den Namen: „a (html).docx“."""
+    spätere die alte Endung in den Namen: „a (html).docx“. `suffix` kommt hinter den Namen (Übersetzung: „a (de).docx“)."""
     source_dir, target_dir = Path(source_dir), Path(target_dir)
     extension = "." + extension.lstrip(".").lower()
     taken: set[str] = set()
     plan = []
     for source in files:
         folder = target_dir / source.parent.relative_to(source_dir)
-        target = folder / (source.stem + extension)
+        target = folder / (source.stem + suffix + extension)
         if str(target).lower() in taken:
-            target = folder / f"{source.stem} ({source.suffix.lstrip('.').lower()}){extension}"
+            target = folder / f"{source.stem} ({source.suffix.lstrip('.').lower()}){suffix}{extension}"
         taken.add(str(target).lower())
         plan.append((source, target))
     return plan

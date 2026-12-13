@@ -66,6 +66,38 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(str(tk.NORMAL), str(dialog.start_btn["state"]))
         dialog.close()
 
+    def test_batch_dialog_translates_folder_and_reports(self):
+        from test_batch import FakeClient, english
+        from translator.batch_dialog import BatchDialog
+        from translator.pipeline import TranslationPipeline
+
+        src = self.dir / "quelle"
+        (src / "unter").mkdir(parents=True)
+        (src / "a.md").write_text(english(1, 2), encoding="utf-8")
+        (src / "unter" / "b.txt").write_text(english(3), encoding="utf-8")
+        (src / "leer.txt").write_text(" ", encoding="utf-8")
+        config = Config(model="google.translategemma-4b-it", lang_source="en", lang_target="de",
+                        glossary_path=str(self.dir / "glossar.txt")).sanitize()
+        prepared = []
+        dialog = BatchDialog(self.root, lambda: config,
+                             lambda cfg, cancel, status: prepared.append(cfg) or cfg,
+                             lambda cfg, retry: TranslationPipeline(FakeClient(), cfg, on_retry=retry, sleep=lambda _s: None))
+        self.assertIn("English (en) → German (de)", dialog.languages.get())
+        dialog.source.set(str(src))
+        dialog.format.set("TXT")
+        dialog._suggest_target(force=True)
+        self.assertEqual(dialog.target.get(), str(self.dir / "quelle (de)"))
+        dialog.start()
+        self.pump(lambda: dialog.result is not None)
+        self.assertEqual(len(prepared), 1)
+        self.assertIn("Ü3.", (self.dir / "quelle (de)" / "unter" / "b (de).txt").read_text(encoding="utf-8"))
+        report = dialog.report.get("1.0", tk.END)
+        self.assertIn("2 übersetzt, 1 übersprungen, 0 Fehler", report)
+        self.assertIn("leer.txt", report)
+        self.assertEqual(str(tk.NORMAL), str(dialog.start_btn["state"]))
+        self.assertFalse(dialog.running())
+        dialog.close()
+
     def test_convert_dialog_strips_images_and_saves(self):
         from translator.ocr_dialog import ConvertDialog
 
