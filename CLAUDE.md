@@ -202,7 +202,8 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
 python -m venv .venv && .venv\Scripts\activate && pip install -r requirements.txt
 set PYTHONPATH=. && python -m unittest discover -s tests      # 277 Tests, brauchen keinen LM-Studio-Server (OCR-Erkennungstests nur mit tessdata/deu.traineddata)
 python main.py
-powershell -File scripts/build_exe.ps1                              # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 110 MB; config.json und dictionary.txt liegen neben der Exe)
+powershell -File scripts/build_exe.ps1 [-Clean] [-Test] [-NoTessdata]   # dist\AI-Translator.exe (PyInstaller, eine Datei ca. 113 MB); installiert requirements.txt,
+                                                                    # kopiert tessdata\ daneben; -Clean löscht nur build\ und die Exe, nie config.json/engine\/models\ in dist\
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
@@ -255,8 +256,8 @@ powershell -File scriptsuild_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNat
    Buchstaben im Schatten am Bundsteg fehlen. Lösungsansatz offen (Zeilen-Kurven schätzen und Streifen einzeln geraderücken).
 9. **Desktop:** Knopf „Prüfen und reparieren“ (alle Abschnitte, auch alte) und „[PRÜFEN …]“-Marken im Export fehlen noch (gibt es nur in der Android-App).
    „Umwandeln“ gibt es dagegen nur am Desktop, nicht in den Apps.
-10. **Exe mit OCR** noch nicht gebaut und geprüft: `tessdata/` (Sprachdateien und `words_<code>.txt`) und `ocr_woerter.txt` liegen neben der Exe;
-    numpy muss PyInstaller mitnehmen.
+10. **Exe mit OCR**: gebaut am 13.12. (`scripts/build_exe.ps1 -Clean -Test`, 113 MB, `tessdata/` daneben kopiert), startet und zeigt das Fenster.
+    Noch nicht in der Exe ausprobiert: eine echte Texterkennung (numpy/Tesseract im gepackten Programm), Umwandeln, Ordner umwandeln.
 11. Kleinigkeiten: Bild-Download aus EPUB/DOCX nur im Code abschaltbar (`download=False`), nicht in den Einstellungen; Prompt-Sätze für Pronomen und
     du/Sie am echten Modell ungeprüft; Spracherkennung nur an Beispielsätzen geprüft; lokaler llama-server (Download, Start) noch nie echt gelaufen.
 
