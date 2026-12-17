@@ -210,7 +210,8 @@ class OcrEngine(
     }
 
     /** Erkannte Zeilen in Punkten der gedrehten Seite, in der Lesereihenfolge von Tesseract. */
-    private fun ocrLines(source: PageSource, rotation: Double, dpi: Int): List<OcrLine> {
+    /** Erkannte Zeilen (Einheiten der gedrehten Seite); mit [region] (x0, y0, x1, y1 in denselben Einheiten) nur dieser Ausschnitt. */
+    private fun ocrLines(source: PageSource, rotation: Double, dpi: Int, region: DoubleArray? = null): List<OcrLine> {
         val bitmap = source.render(dpi, rotation)
         val w = bitmap.width
         val h = bitmap.height
@@ -219,6 +220,16 @@ class OcrEngine(
         val api = tess()
         api.setVariable("user_defined_dpi", dpi.toString())
         api.setImage(gray, w, h, 1, w)
+        if (region != null) {
+            // Tesseract liefert die Lage danach weiter im ganzen Bild, der Ausschnitt muss nicht herausgerechnet werden
+            val scale = dpi / 72.0
+            val left = (region[0] * scale).toInt().coerceIn(0, w)
+            val top = (region[1] * scale).toInt().coerceIn(0, h)
+            val right = (region[2] * scale).toInt().coerceIn(0, w)
+            val bottom = (region[3] * scale).toInt().coerceIn(0, h)
+            if (right - left < 8 || bottom - top < 8) { api.clear(); return emptyList() }
+            api.setRectangle(left, top, right - left, bottom - top)
+        }
         api.utF8Text // startet die Erkennung
         val factor = 72.0 / dpi
         val lines = mutableListOf<OcrLine>()
@@ -304,6 +315,11 @@ class OcrEngine(
         rotation = rot
         if (measured != null) flipped = Math.abs(norm(rot - measured) - 180) < 1
         if (decideLanguage(lines)) lines = ocrLines(source, rot, dpi)
+        // Initialen: den Bereich rechts davon allein erkennen (OcrLayout.InitialSpot); von unten nach oben, damit die Nummern stimmen
+        for (spot in OcrLayout.findInitials(lines).sortedByDescending { it.index }) {
+            checkCancel()
+            lines = OcrLayout.applyInitial(lines, spot, ocrLines(source, rot, dpi, doubleArrayOf(spot.x0, spot.y0, spot.x1, spot.y1)))
+        }
         markCut(source, rot, lines)
         val (_, width, height) = rotationMatrix(source.widthPt, source.heightPt, rot)
         val figures = if (keepImages && images != null) figures(source, rot, lines) else emptyList()

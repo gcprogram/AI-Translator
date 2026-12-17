@@ -29,6 +29,7 @@ HEADING_TOP = 2.0     # ab dieser Höhe Ebene 1, sonst Ebene 2
 FOOTNOTE = 0.85       # Fußnoten: kleiner als der Fließtext und durch eine Lücke abgesetzt
 TABLE_GAP = 2.5       # Lücke (in Zeilenhöhen) zwischen Stücken einer Zeile, ab der es Tabellenzellen sind
 EDGE = 0.12           # oberer/unterer Seitenstreifen, in dem Seitenzahlen und Kopfzeilen stehen
+INITIAL = 1.4         # Zeilenhöhe (in üblichen Zeilenhöhen), ab der eine Zeile am Absatzanfang eine Initiale enthalten kann
 
 
 @dataclass
@@ -368,6 +369,92 @@ def follow_order(lines: list[Line]) -> list[Line]:
                    and min(ln.x1, figure.x1) > max(ln.x0, figure.x0)), len(merged))
         merged.insert(at, figure)
     return merged
+
+
+# --- Initialen ----------------------------------------------------------------------------------
+
+@dataclass
+class InitialSpot:
+    """Eine Initiale (großer Anfangsbuchstabe über mehrere Zeilen): Tesseract liest die erste Zeile samt Initiale als eine hohe
+    Zeile und verliert dabei die kleinen Buchstaben direkt daneben („»W|as in aller Welt“ → „y) Ws in aller Welt“). Der Bereich
+    rechts der Initiale ([region], Seiteneinheiten) wird deshalb noch einmal allein erkannt, der Buchstabe kommt aus der hohen Zeile."""
+    index: int                   # die hohe Zeile in der Liste
+    followers: list[int]         # Zeilen neben der Initiale (rechts eingerückt, innerhalb ihrer Höhe)
+    region: tuple[float, float, float, float]
+    letter: str
+    quote: bool                  # vor dem Buchstaben stand etwas (meist ein Anführungszeichen, oft als „))“ oder „y)“ gelesen)
+
+
+def _initial_letter(text: str) -> tuple[str, bool] | None:
+    """Großbuchstabe der Initiale aus den ersten zwei Wörtern der hohen Zeile; True, wenn davor noch etwas stand. Das Wort mit dem
+    Buchstaben ist kurz („WW“, „Ws“: die Initiale, höchstens ein Zeichen daneben); ein ganzes Wort („Passives“) heißt eher, dass
+    Tesseract gewölbte Zeilen zu einer hohen verschmolzen hat."""
+    for k, token in enumerate(text.split()[:2]):
+        for i, ch in enumerate(token):
+            if ch.isalpha() and ch.isupper():
+                return (ch, k > 0 or i > 0) if sum(c.isalnum() for c in token) <= 2 else None
+    return None
+
+
+def find_initials(lines: list[Line]) -> list[InitialSpot]:
+    """Hohe Zeilen am Absatzanfang, neben deren Ende eingerückte Zeilen beginnen: dort steht eine Initiale."""
+    h = body_height(lines)
+    if h <= 0:
+        return []
+    spots: list[InitialSpot] = []
+    for i, line in enumerate(lines):
+        if line.image is not None or line.h < INITIAL * h or letters(line.text) < 10:
+            continue
+        found = _initial_letter(line.text)
+        if found is None:
+            continue
+        followers = [j for j, other in enumerate(lines)
+                     if j != i and other.image is None and other.y0 > line.y0 + 0.3 * h
+                     and (other.y0 + other.y1) / 2 < line.y1 + 0.2 * h
+                     and other.x0 > line.x0 + 1.5 * h and other.x0 < line.x1]
+        if not followers:
+            continue
+        x0 = min(lines[j].x0 for j in followers) - 0.1 * h  # nicht weiter nach links: sonst liest die Erkennung den Rand der Initiale mit
+        x1 = max([line.x1] + [lines[j].x1 for j in followers]) + 0.3 * h
+        y1 = max(lines[j].y1 for j in followers) + 0.2 * h
+        spots.append(InitialSpot(i, followers, (x0, line.y0 - 0.2 * h, x1, y1), found[0], found[1]))
+    return spots
+
+
+def _opening_quote(text: str) -> str:
+    for closing, opening in (("«", "»"), ("“", "„"), ("»", "«"), ("”", "“"), ('"', '"')):
+        if closing in text:
+            return opening
+    return ""
+
+
+def apply_initial(lines: list[Line], spot: InitialSpot, right: list[Line]) -> list[Line]:
+    """Ersetzt die hohe Zeile und ihre Nachbarn durch die neu erkannten Zeilen rechts der Initiale, mit dem Buchstaben davor.
+    Unverändert, wenn die neue Erkennung weniger Text liefert als die alte (dann war es wohl keine Initiale)."""
+    right = sorted((ln for ln in right if ln.text.strip()), key=lambda ln: ln.y0)
+    if not right:
+        return lines
+    old = [lines[spot.index]] + [lines[j] for j in spot.followers]
+    if letters(" ".join(ln.text for ln in right)) < 0.8 * (letters(" ".join(ln.text for ln in old)) - 2):
+        return lines
+    first = right[0].text.strip()
+    parts = first.split(maxsplit=1)
+    if len(parts) == 2 and len(parts[0]) == 1 and not parts[0].isalnum():  # Rest der Initiale am Ausschnittrand („|“, „)“)
+        first = parts[1]
+    else:
+        first = re.sub(r"^[^\w\s]{1,2}(?=[^\W\d_])|^[^\W\d_]?[\d/|\\]{1,2}(?=[a-zäöüßàâçéèêëîïôûùüÿñæœ])", "", first)  # „7/as“ → „as“
+    quote = _opening_quote(" ".join(ln.text for ln in right)) if spot.quote else ""
+    top = lines[spot.index]
+    new = [Line(top.x0, right[0].y0, max(right[0].x1, top.x0), right[0].y1, quote + spot.letter + first, cut=top.cut)]
+    new += [Line(top.x0, ln.y0, ln.x1, ln.y1, ln.text, cut=ln.cut) for ln in right[1:]]
+    drop = {spot.index, *spot.followers}
+    out: list[Line] = []
+    for i, ln in enumerate(lines):
+        if i == spot.index:
+            out.extend(new)
+        elif i not in drop:
+            out.append(ln)
+    return out
 
 
 # --- Absätze ------------------------------------------------------------------------------------

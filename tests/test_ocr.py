@@ -9,7 +9,7 @@ from unittest import mock
 
 from translator import ocr
 from translator.images import ImageCollector, image_ids
-from translator.ocr_layout import clean_text, Line, Page, build_text, follow_order, is_good_line, order_lines, remove_cut_columns, remove_noise
+from translator.ocr_layout import apply_initial, clean_text, find_initials, Line, Page, build_text, follow_order, is_good_line, order_lines, remove_cut_columns, remove_noise
 
 TESSDATA = Path(__file__).resolve().parent.parent / "tessdata"
 HAS_GERMAN = (TESSDATA / "deu.traineddata").is_file()
@@ -47,6 +47,34 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("goldenen Korridor", paragraphs[0])
         self.assertEqual("»Wie enttäuschend«, sagte Donut.", paragraphs[2])
         self.assertIn("One-Night-Stand-Gangs", paragraphs[3])
+
+    def test_initial_spanning_two_lines(self):
+        # Tesseract las „»W|as in aller Welt“ als eine hohe Zeile „)) WW in aller Welt“; rechts davon wird neu erkannt
+        lines = [
+            Line(50, 300, 600, 340, ")) WW in aller Welt geht da nur vor sich?«, wunderte"),
+            Line(110, 322, 400, 340, "sich Gaoshun."),
+        ] + [Line(50, 345 + 22 * i, 600, 365 + 22 * i, "Sie befanden sich vor einem Auditorium im Inneren") for i in range(6)]
+        spots = find_initials(lines)
+        self.assertEqual(1, len(spots))
+        spot = spots[0]
+        self.assertEqual((0, [1], "W", True), (spot.index, spot.followers, spot.letter, spot.quote))
+        right = [Line(108, 302, 600, 320, "7/as in aller Welt geht da nur vor sich?«, wunderte"), Line(110, 322, 400, 340, "sich Gaoshun.")]
+        out = apply_initial(lines, spot, right)
+        self.assertEqual("»Was in aller Welt geht da nur vor sich?«, wunderte", out[0].text)
+        self.assertEqual(("sich Gaoshun.", 50), (out[1].text, out[1].x0))
+        self.assertEqual(len(lines), len(out))
+        text = build_text([Page(out, 700, 900)])
+        self.assertTrue(text.startswith("»Was in aller Welt geht da nur vor sich?«, wunderte sich Gaoshun."), text)
+        # liefert die neue Erkennung kaum Text, bleibt alles, wie es war
+        self.assertIs(lines, apply_initial(lines, spot, [Line(108, 302, 200, 320, "as")]))
+
+    def test_tall_heading_is_no_initial(self):
+        lines = [Line(50, 100, 600, 160, "Lehrstunde im Inneren Palast")] + [
+            Line(50, 200 + 22 * i, 600, 220 + 22 * i, "Sie befanden sich vor einem Auditorium im Inneren") for i in range(6)]
+        self.assertEqual([], find_initials(lines))
+        # gewölbte Zeilen, zu einer hohen verschmolzen: ganzes Wort statt Initiale
+        merged = [Line(50, 300, 600, 340, "Passives Einkommen ist keine Lösung EL"), Line(110, 322, 400, 340, "sich Gaoshun.")] + lines[1:]
+        self.assertEqual([], find_initials(merged))
 
     def test_hyphenation_with_misread_capital(self):
         # „seuf-“ + „Zend“: Tesseract las das z groß; ein kleiner Wortteil vor dem Strich heißt Trennung, nicht Bindestrichwort

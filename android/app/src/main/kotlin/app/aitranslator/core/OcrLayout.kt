@@ -53,6 +53,8 @@ object OcrLayout {
     const val FOOTNOTE = 0.85
     const val TABLE_GAP = 2.5
     const val EDGE = 0.12
+    /** Zeilenhöhe (in üblichen Zeilenhöhen), ab der eine Zeile am Absatzanfang eine Initiale enthalten kann. */
+    const val INITIAL = 1.4
 
     /** Leerraum vereinheitlichen; allein stehende Striche „|“ fallen weg (Seiten- oder Fotorand: „| MINDSET“). */
     fun cleanText(text: String): String =
@@ -328,6 +330,87 @@ object OcrLayout {
             merged.add(at, figure)
         }
         return merged
+    }
+
+    // --- Initialen --------------------------------------------------------------------------------
+
+    /**
+     * Eine Initiale (großer Anfangsbuchstabe über mehrere Zeilen): Tesseract liest die erste Zeile samt Initiale als eine hohe Zeile
+     * und verliert dabei die kleinen Buchstaben direkt daneben („»W|as in aller Welt“ → „y) Ws in aller Welt“). Der Bereich rechts der
+     * Initiale ([x0]…[y1], Seiteneinheiten) wird deshalb noch einmal allein erkannt, der Buchstabe kommt aus der hohen Zeile.
+     * [quote]: vor dem Buchstaben stand etwas (meist ein Anführungszeichen, oft als „))“ oder „y)“ gelesen).
+     */
+    data class InitialSpot(
+        val index: Int, val followers: List<Int>,
+        val x0: Double, val y0: Double, val x1: Double, val y1: Double,
+        val letter: Char, val quote: Boolean,
+    )
+
+    /**
+     * Großbuchstabe der Initiale aus den ersten zwei Wörtern der hohen Zeile; true, wenn davor noch etwas stand. Das Wort mit dem Buchstaben
+     * ist kurz („WW“, „Ws“: die Initiale, höchstens ein Zeichen daneben); ein ganzes Wort („Passives“) heißt eher, dass Tesseract gewölbte
+     * Zeilen zu einer hohen verschmolzen hat.
+     */
+    private fun initialLetter(text: String): Pair<Char, Boolean>? {
+        text.split(Regex("[\\s\\p{Z}]+")).filter { it.isNotEmpty() }.take(2).forEachIndexed { k, token ->
+            token.forEachIndexed { i, ch ->
+                if (ch.isLetter() && ch.isUpperCase()) return if (token.count { it.isLetterOrDigit() } <= 2) ch to (k > 0 || i > 0) else null
+            }
+        }
+        return null
+    }
+
+    /** Hohe Zeilen am Absatzanfang, neben deren Ende eingerückte Zeilen beginnen: dort steht eine Initiale. */
+    fun findInitials(lines: List<OcrLine>): List<InitialSpot> {
+        val h = bodyHeight(lines)
+        if (h <= 0) return emptyList()
+        val spots = mutableListOf<InitialSpot>()
+        lines.forEachIndexed { i, line ->
+            if (line.image != null || line.h < INITIAL * h || letters(line.text) < 10) return@forEachIndexed
+            val (letter, quote) = initialLetter(line.text) ?: return@forEachIndexed
+            val followers = lines.indices.filter { j ->
+                val o = lines[j]
+                j != i && o.image == null && o.y0 > line.y0 + 0.3 * h && o.cy < line.y1 + 0.2 * h &&
+                    o.x0 > line.x0 + 1.5 * h && o.x0 < line.x1
+            }
+            if (followers.isEmpty()) return@forEachIndexed
+            // nicht weiter nach links: sonst liest die Erkennung den Rand der Initiale mit
+            val x0 = followers.minOf { lines[it].x0 } - 0.1 * h
+            val x1 = max(line.x1, followers.maxOf { lines[it].x1 }) + 0.3 * h
+            val y1 = followers.maxOf { lines[it].y1 } + 0.2 * h
+            spots += InitialSpot(i, followers, x0, line.y0 - 0.2 * h, x1, y1, letter, quote)
+        }
+        return spots
+    }
+
+    private fun openingQuote(text: String): String {
+        for ((closing, opening) in listOf("«" to "»", "“" to "„", "»" to "«", "”" to "“", "\"" to "\"")) {
+            if (closing in text) return opening
+        }
+        return ""
+    }
+
+    private val INITIAL_REST = Regex("^[^\\p{L}\\p{N}_\\s]{1,2}(?=\\p{L})|^\\p{L}?[\\d/|\\\\]{1,2}(?=[a-zäöüßàâçéèêëîïôûùüÿñæœ])")
+
+    /**
+     * Ersetzt die hohe Zeile und ihre Nachbarn durch die neu erkannten Zeilen rechts der Initiale, mit dem Buchstaben davor.
+     * Unverändert, wenn die neue Erkennung weniger Text liefert als die alte (dann war es wohl keine Initiale).
+     */
+    fun applyInitial(lines: List<OcrLine>, spot: InitialSpot, found: List<OcrLine>): List<OcrLine> {
+        val right = found.filter { it.text.isNotBlank() }.sortedBy { it.y0 }
+        if (right.isEmpty()) return lines
+        val old = listOf(lines[spot.index]) + spot.followers.map { lines[it] }
+        if (letters(right.joinToString(" ") { it.text }) < 0.8 * (letters(old.joinToString(" ") { it.text }) - 2)) return lines
+        var first = right[0].text.trim()
+        val parts = first.split(Regex("[\\s\\p{Z}]+"), limit = 2)
+        first = if (parts.size == 2 && parts[0].length == 1 && !parts[0][0].isLetterOrDigit()) parts[1] // Rest der Initiale („|“, „)“)
+        else first.replace(INITIAL_REST, "") // „7/as“ → „as“
+        val quote = if (spot.quote) openingQuote(right.joinToString(" ") { it.text }) else ""
+        val top = lines[spot.index]
+        val replaced = listOf(OcrLine(top.x0, right[0].y0, max(right[0].x1, top.x0), right[0].y1, quote + spot.letter + first, cut = top.cut)) +
+            right.drop(1).map { OcrLine(top.x0, it.y0, it.x1, it.y1, it.text, cut = it.cut) }
+        val drop = spot.followers.toSet() + spot.index
+        return lines.flatMapIndexed { i, ln -> if (i == spot.index) replaced else if (i in drop) emptyList() else listOf(ln) }
     }
 
     // --- Absätze ----------------------------------------------------------------------------------

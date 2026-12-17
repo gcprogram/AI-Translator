@@ -22,7 +22,7 @@ from .downloader import DownloadError, download_file
 from .images import ImageCollector, image_id_of_line, image_token, sniff_mime, sniff_size
 from .langdetect import _WORDS, detect_language
 from .ocr_check import PageView
-from .ocr_layout import Line, Page, build_text, is_good_line, letters
+from .ocr_layout import Line, Page, apply_initial, build_text, find_initials, is_good_line, letters
 
 log = logging.getLogger(__name__)
 
@@ -162,19 +162,31 @@ class OcrEngine:
         if self.cancel is not None and self.cancel.is_set():
             raise OcrCancelled()
 
-    def _ocr_lines(self, scan: _Scan, rotation: float, dpi: int) -> list[Line]:
-        """Erkannte Zeilen im Koordinatensystem der gedrehten Seite (Einheiten der Seite)."""
+    def _ocr_lines(self, scan: _Scan, rotation: float, dpi: int,
+                   region: tuple[float, float, float, float] | None = None) -> list[Line]:
+        """Erkannte Zeilen im Koordinatensystem der gedrehten Seite (Einheiten der Seite); mit [region] nur dieser Ausschnitt."""
         import pymupdf
 
         zoom = dpi / scan.units_per_inch
         gray = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csGRAY, alpha=False)
-        pix = pymupdf.Pixmap(pymupdf.csRGB, normalize_background(gray, dpi))  # Tesseract in MuPDF liest nur RGB
+        norm = normalize_background(gray, dpi)
+        dx = dy = 0
+        if region is not None:  # Ausschnitt in Pixeln, auf das Bild begrenzt
+            scale = dpi / scan.units_per_inch
+            dx, dy = max(int(region[0] * scale), 0), max(int(region[1] * scale), 0)
+            cx1, cy1 = min(int(region[2] * scale), norm.w), min(int(region[3] * scale), norm.h)
+            if cx1 - dx < 8 or cy1 - dy < 8:
+                return []
+            rows = [norm.samples[y * norm.stride + dx:y * norm.stride + cx1] for y in range(dy, cy1)]
+            norm = pymupdf.Pixmap(pymupdf.csGRAY, cx1 - dx, cy1 - dy, b"".join(rows), False)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, norm)  # Tesseract in MuPDF liest nur RGB
         pix.set_dpi(dpi, dpi)
         try:
             data = pix.pdfocr_tobytes(language=self._lang, tessdata=str(self.options.tessdata))
         except Exception as exc:  # MuPDF meldet fehlende/defekte Sprachdateien als RuntimeError
             raise OcrError(f"Texterkennung fehlgeschlagen: {exc}") from exc
         factor = scan.units_per_inch / 72  # OCR-PDF hat 72 Einheiten je Zoll
+        ox, oy = dx * scan.units_per_inch / dpi, dy * scan.units_per_inch / dpi
         lines: list[Line] = []
         with pymupdf.open("pdf", data) as doc:
             for block in doc[0].get_text("dict")["blocks"]:
@@ -182,7 +194,15 @@ class OcrEngine:
                     text = " ".join(span["text"] for span in line["spans"])
                     if text.strip():
                         x0, y0, x1, y1 = line["bbox"]
-                        lines.append(Line(x0 * factor, y0 * factor, x1 * factor, y1 * factor, text))
+                        lines.append(Line(x0 * factor + ox, y0 * factor + oy, x1 * factor + ox, y1 * factor + oy, text))
+        return lines
+
+    def _fix_initials(self, scan: _Scan, rotation: float, lines: list[Line]) -> list[Line]:
+        """Initialen: den Bereich rechts davon allein erkennen (siehe `ocr_layout.InitialSpot`). Von unten nach oben, damit die
+        Zeilennummern der übrigen Stellen gültig bleiben."""
+        for spot in sorted(find_initials(lines), key=lambda s: s.index, reverse=True):
+            self._check_cancel()
+            lines = apply_initial(lines, spot, self._ocr_lines(scan, rotation, self.options.dpi, spot.region))
         return lines
 
     def _score(self, lines: list[Line]) -> float:
@@ -254,6 +274,7 @@ class OcrEngine:
             self.flipped = abs(((rotation - measured) % 360) - 180) < 1
         if self._decide_language(lines):
             lines = self._ocr_lines(scan, rotation, self.options.dpi)
+        lines = self._fix_initials(scan, rotation, lines)
         for ln in lines:
             ln.cut = _touches_edge(scan.page, rotation, ln)
         width, height = _rotated_size(scan.page, rotation)

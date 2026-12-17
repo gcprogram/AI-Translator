@@ -134,6 +134,11 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   vermischte gewölbte Zeilen), bei echten Textseiten eigene Spaltenerkennung (`order_lines`, senkrechte Lücke, Bänder), Absätze (Einzug 0,8 Zeilenhöhen,
   Abstand 1,6 Zeilenabstände, kurze Zeile mit Satzende, zentrierter Text bleibt zusammen), Trennungen („golde-“+„nen“, „One-Night-“+„Stand“ behält „-“),
   Absatz läuft über Seite/Spalte weiter, Überschriften (≥1,5× Zeilenhöhe, kurz, groß beginnend), Tabellenzellen „ | “.
+  **Initialen** (17.12., `find_initials`/`apply_initial`, Kotlin `findInitials`/`applyInitial`, Engine `_fix_initials`): Tesseract liest Zeile plus Initiale als eine hohe Zeile
+  und verliert die Buchstaben daneben („»W|as“ → „)) WW“/„y) Ws“). Erkannt an: Zeile ≥1,4× Zeilenhöhe, erstes Wort mit Großbuchstabe ≤2 Zeichen (sonst verschmolzene
+  gewölbte Zeilen, vier Fehlalarme an den Fotos vom 02.12.), daneben eingerückte Zeilen innerhalb ihrer Höhe. Der Bereich rechts davon wird allein erkannt
+  (Python: Ausschnitt des Pixmaps, Android: `setRectangle`), Buchstabe und Anführungszeichen kommen davor. Geprüft an `AI-Chat-MCP/OCR+TEXT` (gitignored).
+  **Trennung mit falsch gelesenem Großbuchstaben**: „seuf-“ + „Zend“ → „seufzend“, wenn der Teil vor dem Strich klein ist (≥2 Buchstaben).
   Abläufe: Knopf „Texterkennung (OCR)…“ (Datei oder Bildordner, Sprachen laden, Ergebnis korrigierbar, „Speichern als…“, „Bilder entfernen“, „Übersetzen“);
   „Datei übersetzen…“ fragt bei Dokumenten ohne Text (`check_has_text`) bzw. bei gemischten PDFs (Einstellung `ocr_mixed`, Standard aus = ganzes Dokument
   Text oder Bild) nach und erkennt dann; JPG/PNG werden direkt erkannt. EPUB/DOCX: Bilder ≥700 px gelten als Seiten. Konfig: `ocr_languages`, `ocr_mixed`,

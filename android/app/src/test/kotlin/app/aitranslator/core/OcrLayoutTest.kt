@@ -40,6 +40,41 @@ class OcrLayoutTest {
     }
 
     @Test
+    fun initialSpanningTwoLines() {
+        // Tesseract las „»W|as in aller Welt“ als eine hohe Zeile „)) WW in aller Welt“; rechts davon wird neu erkannt
+        val lines = listOf(
+            OcrLine(50.0, 300.0, 600.0, 340.0, ")) WW in aller Welt geht da nur vor sich?«, wunderte"),
+            OcrLine(110.0, 322.0, 400.0, 340.0, "sich Gaoshun."),
+        ) + (0 until 6).map { OcrLine(50.0, 345.0 + 22 * it, 600.0, 365.0 + 22 * it, "Sie befanden sich vor einem Auditorium im Inneren") }
+        val spots = OcrLayout.findInitials(lines)
+        assertEquals(1, spots.size)
+        val spot = spots[0]
+        assertEquals(listOf(0, 1), listOf(spot.index) + spot.followers)
+        assertEquals('W', spot.letter)
+        assertTrue(spot.quote)
+        val right = listOf(OcrLine(108.0, 302.0, 600.0, 320.0, "7/as in aller Welt geht da nur vor sich?«, wunderte"), OcrLine(110.0, 322.0, 400.0, 340.0, "sich Gaoshun."))
+        val out = OcrLayout.applyInitial(lines, spot, right)
+        assertEquals("»Was in aller Welt geht da nur vor sich?«, wunderte", out[0].text)
+        assertEquals("sich Gaoshun.", out[1].text)
+        assertEquals(50.0, out[1].x0, 0.001)
+        assertEquals(lines.size, out.size)
+        val text = OcrLayout.buildText(listOf(OcrPage(out.toMutableList(), 700.0, 900.0)))
+        assertTrue(text, text.startsWith("»Was in aller Welt geht da nur vor sich?«, wunderte sich Gaoshun."))
+        // liefert die neue Erkennung kaum Text, bleibt alles, wie es war
+        assertTrue(lines === OcrLayout.applyInitial(lines, spot, listOf(OcrLine(108.0, 302.0, 200.0, 320.0, "as"))))
+    }
+
+    @Test
+    fun tallHeadingIsNoInitial() {
+        val lines = listOf(OcrLine(50.0, 100.0, 600.0, 160.0, "Lehrstunde im Inneren Palast")) +
+            (0 until 6).map { OcrLine(50.0, 200.0 + 22 * it, 600.0, 220.0 + 22 * it, "Sie befanden sich vor einem Auditorium im Inneren") }
+        assertTrue(OcrLayout.findInitials(lines).isEmpty())
+        // gewölbte Zeilen, zu einer hohen verschmolzen: ganzes Wort statt Initiale
+        val merged = listOf(OcrLine(50.0, 300.0, 600.0, 340.0, "Passives Einkommen ist keine Lösung EL"), OcrLine(110.0, 322.0, 400.0, 340.0, "sich Gaoshun.")) + lines.drop(1)
+        assertTrue(OcrLayout.findInitials(merged).isEmpty())
+    }
+
+    @Test
     fun hyphenationWithMisreadCapital() {
         // „seuf-“ + „Zend“: Tesseract las das z groß; ein kleiner Wortteil vor dem Strich heißt Trennung, nicht Bindestrichwort
         val lines = body(listOf(
