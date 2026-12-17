@@ -12,6 +12,7 @@ import app.aitranslator.core.ImageCollector
 import app.aitranslator.core.LanguageDetector
 import app.aitranslator.core.OcrImage
 import app.aitranslator.core.OcrLanguages
+import app.aitranslator.core.OcrDewarp
 import app.aitranslator.core.OcrLayout
 import app.aitranslator.core.OcrLine
 import app.aitranslator.core.OcrPage
@@ -163,6 +164,8 @@ class OcrEngine(
     private val isCancelled: () -> Boolean = { false },
     /** Seitenbilder für die Prüfansicht behalten ([views]). */
     private val previews: Boolean = true,
+    /** Gewölbte Seiten (Handyfotos) geraderücken, siehe [OcrDewarp]. */
+    private val dewarp: Boolean = true,
 ) : Closeable {
     /** Erkannte Seiten für die Prüfansicht: Vorschaubild (JPEG, aufgerichtet) und Zeilen mit Lage. */
     val views = mutableListOf<PageView>()
@@ -209,14 +212,14 @@ class OcrEngine(
         if (isCancelled()) throw OcrCancelled()
     }
 
-    /** Erkannte Zeilen in Punkten der gedrehten Seite, in der Lesereihenfolge von Tesseract. */
     /** Erkannte Zeilen (Einheiten der gedrehten Seite); mit [region] (x0, y0, x1, y1 in denselben Einheiten) nur dieser Ausschnitt. */
     private fun ocrLines(source: PageSource, rotation: Double, dpi: Int, region: DoubleArray? = null): List<OcrLine> {
         val bitmap = source.render(dpi, rotation)
         val w = bitmap.width
         val h = bitmap.height
-        val gray = OcrImage.normalizeBackground(grayOf(bitmap), w, h, dpi)
+        var gray = OcrImage.normalizeBackground(grayOf(bitmap), w, h, dpi)
         bitmap.recycle()
+        if (dpi == this.dpi) gray = straighten(gray, w, h, rotation, dpi)
         val api = tess()
         api.setVariable("user_defined_dpi", dpi.toString())
         api.setImage(gray, w, h, 1, w)
@@ -248,6 +251,27 @@ class OcrEngine(
             api.clear()
         }
         return lines
+    }
+
+    /** Je Drehung der aktuellen Seite: Wölbung (null = flach) und Auflösung der Messung. */
+    private val bends = mutableMapOf<Double, Pair<OcrDewarp.Bend?, Int>>()
+
+    /** Gewölbte Seite geraderücken (siehe [OcrDewarp]); einmal je Seite und Drehung gemessen, am ausgeglichenen Bild. */
+    private fun straighten(gray: ByteArray, w: Int, h: Int, rotation: Double, dpi: Int): ByteArray {
+        if (!dewarp) return gray
+        val bend = bends.getOrPut(rotation) { OcrDewarp.measure(gray, w, h, dpi) to dpi }.first ?: return gray
+        return OcrDewarp.apply(gray, w, h, bend, dpi.toDouble() / bends.getValue(rotation).second)
+    }
+
+    /** Bild derselben Seite (andere Auflösung) so geraderücken wie die erkannte Seite; gibt das alte frei, wenn es ersetzt wird. */
+    private fun followBend(bitmap: Bitmap, rotation: Double, dpi: Int): Bitmap {
+        val (bend, measuredDpi) = bends[rotation] ?: return bitmap
+        if (bend == null) return bitmap
+        val w = bitmap.width
+        val h = bitmap.height
+        val pixels = IntArray(w * h).also { bitmap.getPixels(it, 0, w, 0, 0, w, h) }
+        bitmap.recycle()
+        return Bitmap.createBitmap(OcrDewarp.applyArgb(pixels, w, h, bend, dpi.toDouble() / measuredDpi), w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun score(lines: List<OcrLine>) = OcrImage.orientationScore(lines.map { it.text }, words)
@@ -288,6 +312,7 @@ class OcrEngine(
      */
     fun recognize(source: PageSource): OcrPage {
         checkCancel()
+        bends.clear()
         val measured = measure(source)
         val candidates = if (measured == null) {
             listOf(rotation) + listOf(0.0, 180.0, 90.0, 270.0).filter { it != rotation }
@@ -332,7 +357,7 @@ class OcrEngine(
 
     /** Kleines Bild der aufgerichteten Seite (JPEG) mit den erkannten Zeilen, für die Prüfansicht. */
     private fun preview(source: PageSource, rotation: Double, lines: List<OcrLine>, width: Double, height: Double): PageView {
-        val bitmap = source.render(PREVIEW_DPI, rotation)
+        val bitmap = followBend(source.render(PREVIEW_DPI, rotation), rotation, PREVIEW_DPI) // Zeilen stammen aus der geraderückten Seite
         val jpeg = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 70, it) }.toByteArray()
         bitmap.recycle()
         return PageView(jpeg, width, height, lines.filter { it.text.isNotBlank() }.map { PageLine(it.x0, it.y0, it.x1, it.y1, it.text) })
@@ -360,7 +385,7 @@ class OcrEngine(
 
     private fun figures(source: PageSource, rotation: Double, lines: List<OcrLine>): List<OcrLine> {
         val collector = images ?: return emptyList()
-        val mask = source.render(MASK_DPI, rotation)
+        val mask = followBend(source.render(MASK_DPI, rotation), rotation, MASK_DPI)
         val gray = grayOf(mask)
         val w = mask.width
         val h = mask.height
@@ -371,7 +396,7 @@ class OcrEngine(
         }
         val regions = OcrImage.findFigures(gray, w, h, boxes, MASK_DPI.toDouble())
         if (regions.isEmpty()) return emptyList()
-        val page = source.render(IMAGE_DPI, rotation)
+        val page = followBend(source.render(IMAGE_DPI, rotation), rotation, IMAGE_DPI)
         val crop = IMAGE_DPI.toDouble() / MASK_DPI
         val result = regions.mapNotNull { r ->
             val x0 = (r.x0 * crop).toInt().coerceIn(0, page.width - 1)

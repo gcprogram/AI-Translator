@@ -115,6 +115,7 @@ class OcrOptions:
     keep_images: bool = True                # Abbildungen aus den Scans ausschneiden
     dpi: int = OCR_DPI
     previews: bool = True                   # Seitenbilder für die Prüfansicht behalten
+    dewarp: bool = True                     # gewölbte Seiten (Handyfotos) geraderücken, siehe dewarp.py
 
 
 Progress = Callable[[int, int, str], None]
@@ -149,6 +150,7 @@ class OcrEngine:
         self._codes = codes
         self._lang = "+".join(_BY_CODE[c].tess for c in codes)
         self._decided = len(codes) == 1
+        self._bends: dict = {}  # je Seite: Drehung → (Wölbung oder None, Auflösung der Messung)
         if self._decided:
             self.detected = codes[0]
         words: set[str] = set()
@@ -170,6 +172,8 @@ class OcrEngine:
         zoom = dpi / scan.units_per_inch
         gray = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csGRAY, alpha=False)
         norm = normalize_background(gray, dpi)
+        if dpi == self.options.dpi:
+            norm = self._straighten(norm, rotation, dpi)
         dx = dy = 0
         if region is not None:  # Ausschnitt in Pixeln, auf das Bild begrenzt
             scale = dpi / scan.units_per_inch
@@ -196,6 +200,29 @@ class OcrEngine:
                         x0, y0, x1, y1 = line["bbox"]
                         lines.append(Line(x0 * factor + ox, y0 * factor + oy, x1 * factor + ox, y1 * factor + oy, text))
         return lines
+
+    def _straighten(self, pix, rotation: float, dpi: int):
+        """Gewölbte Seite geraderücken (Messung je Seite und Drehung einmal, am ausgeglichenen Bild mit voller Auflösung);
+        andere Bilder derselben Seite (Vorschau, Abbildungen) folgen über [_follow_bend]."""
+        if not self.options.dewarp or not _has_numpy():
+            return pix
+        from . import dewarp
+
+        if rotation not in self._bends:
+            self._bends[rotation] = (dewarp.measure(dewarp.to_array(pix), dpi), dpi)
+            bend = self._bends[rotation][0]
+            if bend is not None:
+                log.info("OCR: Seite gewölbt (%d Zeilen, bis %.1f Zeilenabstände), wird geradegerückt", bend.lines, bend.max_shift)
+        return self._follow_bend(pix, rotation, dpi)
+
+    def _follow_bend(self, pix, rotation: float, dpi: int):
+        """Pixmap derselben Seite (beliebige Auflösung) so geraderücken wie die erkannte Seite."""
+        bend, measured_dpi = self._bends.get(rotation, (None, 0))
+        if bend is None:
+            return pix
+        from . import dewarp
+
+        return dewarp.to_pixmap(dewarp.apply(dewarp.to_array(pix), bend, dpi / measured_dpi), pix)
 
     def _fix_initials(self, scan: _Scan, rotation: float, lines: list[Line]) -> list[Line]:
         """Initialen: den Bereich rechts davon allein erkennen (siehe `ocr_layout.InitialSpot`). Von unten nach oben, damit die
@@ -248,6 +275,7 @@ class OcrEngine:
         """Text und Abbildungen einer Seite. Lage und Schräglage werden vorher gemessen (Handyfotos liegen oft quer oder schief,
         die Kamera merkt das bei Aufnahmen senkrecht nach unten nicht); ob die Seite auf dem Kopf steht, entscheidet die OCR."""
         self._check_cancel()
+        self._bends = {}  # Drehung → (Wölbung, Auflösung der Messung), nur für diese Seite
         measured = self._measure(scan)
         if measured is None:  # zu wenig Text zum Messen: wie bisher alle vier Lagen probieren
             candidates = [self.rotation] + [r for r in (0.0, 180.0, 90.0, 270.0) if r != self.rotation]
@@ -291,6 +319,7 @@ class OcrEngine:
 
         zoom = PREVIEW_DPI / scan.units_per_inch
         pix = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csGRAY, alpha=False)
+        pix = self._follow_bend(pix, rotation, PREVIEW_DPI)  # die Zeilen stammen aus der geraderückten Seite
         return PageView(pix.tobytes("jpeg", jpg_quality=70), width, height,
                         [(ln.x0, ln.y0, ln.x1, ln.y1, ln.text) for ln in lines if ln.text.strip()])
 
@@ -302,7 +331,7 @@ class OcrEngine:
 
         zoom = MASK_DPI / scan.units_per_inch
         gray = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csGRAY, alpha=False)
-        pix = gray  # nicht ausgeglichen: dort würden große dunkle Flächen (Fotos) als „kein Papier“ weiß
+        pix = self._follow_bend(gray, rotation, MASK_DPI)  # nicht ausgeglichen: dort würden große dunkle Flächen (Fotos) als „kein Papier“ weiß
         scale = MASK_DPI / scan.units_per_inch  # Seiteneinheiten → Pixel
         boxes = [(ln.x0 * scale, ln.y0 * scale, ln.x1 * scale, ln.y1 * scale) for ln in lines if is_good_line(ln.text)]
         regions = find_figures(pix.samples, pix.w, pix.h, pix.stride, boxes, MASK_DPI)
@@ -311,6 +340,7 @@ class OcrEngine:
         # die gedrehte Seite einmal mit 100 dpi rendern und daraus ausschneiden (bei schiefen Seiten genauer als ein Clip)
         zoom = IMAGE_DPI / scan.units_per_inch
         page = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csRGB, alpha=False)
+        page = self._follow_bend(page, rotation, IMAGE_DPI)
         crop = IMAGE_DPI / MASK_DPI
         figures: list[Line] = []
         for x0, y0, x1, y1 in regions:

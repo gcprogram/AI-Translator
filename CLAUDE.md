@@ -149,7 +149,16 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   **Fotos** (Benutzertest 02.12. mit 9 Buchfotos, gitignored `2026-12-02 Scantest/`): Kamera speichert Aufnahmen senkrecht nach unten oft quer (EXIF=1).
   Deshalb wird vor der OCR der Zeilenwinkel gemessen (`estimate_skew`: Mittelpunkte buchstabengroßer Flecken, Projektionsprofil, 100 dpi; Drehen um −Winkel)
   und um jeden Winkel aufgerichtet; die OCR entscheidet nur noch „auf dem Kopf“. Zeilen, die am Rand des Originalbildes enden, sind `cut`; Spalten daraus fallen
-  weg (`ocr_layout.remove_cut_columns`, Streifen der Nachbarseite; die textreichste Spalte bleibt). Offen: gewölbte Zeilen/Perspektive (keine Entzerrung).
+  weg (`ocr_layout.remove_cut_columns`, Streifen der Nachbarseite; die textreichste Spalte bleibt).
+  **Entzerrung gewölbter Seiten** (17.12., `translator/dewarp.py`, Kotlin `core/OcrDewarp.kt` in App und Chat, Tests `tests/test_dewarp.py`/`OcrDewarpTest`,
+  Option `OcrOptions.dewarp`/`dewarp`, Standard an): am ausgeglichenen 300-dpi-Bild 24 senkrechte Streifen, Zeilen = Maxima des Profils, vom Streifen mit den
+  meisten Zeilen aus nach links/rechts verfolgt; die senkrechte Verschiebung als Polynom (x⁴·y², kleinste Quadrate, Ausreißer > 0,3 Zeilenabstände fallen weg),
+  **nur im gemessenen Bereich gültig** (außerhalb Randwert; sonst lief es an den Rändern davon); unter 0,15 Zeilenabständen bleibt die Seite unverändert (Scans).
+  Jede Spalte wird zurückgeschoben, auch Vorschau und Abbildungsbilder (gleiche Messung, andere Auflösung), damit Zeilenrahmen passen; über den Rand hinaus
+  gilt der Randpunkt (weiße Füllung machte im nicht ausgeglichenen Maskenbild Text zu Abbildungen). Perspektive/waagrechte Stauchung bleibt.
+  Ergebnis (Anteil bekannter Wörter): scantest2 S. 3 89,6 → 94,5 %, Foto 182243 93,9 → 99,6 %, Inhaltsverzeichnis 182213 lesbar, Seite 63 98,5 → 100 %;
+  flache Seiten/Scans unverändert. Kotlin misst am echten Foto dieselben Werte wie Python. Auf entzerrten Seiten liefert Tesseract Initialen als zwei hohe
+  Zeilen nebeneinander („» We Gaoshun.“ | „as in aller Welt …“) → `find_initials` nimmt auch Nachbarzeilen mit Mitte in der Höhe der Initialzeile.
   **Prüfschritt** (`translator/ocr_check.py`, Prüfansicht `ocr_dialog.OcrReviewPanel`; Tests `test_ocr_check.py`, `ReviewPanelTests`): nach jeder OCR links das Seitenbild
   (`OcrResult.views`: JPEG 110 dpi, schon gedreht, plus Zeilen mit Lage), rechts der Text; unbekannte Wörter rot markiert, „◀/▶ Unbekanntes“ springt hin und
   umrahmt die Zeile im Bild (`locate` über Wort + Kontext), „Ins Wörterbuch“ (`ocr_woerter.txt` neben der Exe, gitignored), „Überall ersetzen…“, Qualität =
@@ -272,8 +281,7 @@ powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNa
    `LLMError.transient` + `TranslationPipeline(on_retry=...)` (Wiederholung 3/10/30 s), `translate(..., initial_context=...)`; GUI: Restzeit im Status,
    Knopf „Fortsetzen“ (offene Abschnitte im Speicher, kein Neustart-Fortsetzen wie in der App, Bilder nur als Platzhalter sichtbar).
    Tests: `tests/test_images.py`. Änderungen an der Kernlogik weiter in **beiden** Implementierungen.
-8. **OCR-Qualität bei Fotos:** gewölbte Zeilen am Bundsteg und Perspektive werden nicht entzerrt (Seite 3 von `scantest2.pdf` weitgehend Müll),
-   Buchstaben im Schatten am Bundsteg fehlen. Lösungsansatz offen (Zeilen-Kurven schätzen und Streifen einzeln geraderücken).
+8. **OCR-Qualität bei Fotos:** Entzerrung gebaut (17.12., siehe OCR); offen: Perspektive, Buchstaben im Schatten am Bundsteg, am Handy noch nicht ausprobiert.
 9. **Desktop:** Knopf „Prüfen und reparieren“ (alle Abschnitte, auch alte) und „[PRÜFEN …]“-Marken im Export fehlen noch (gibt es nur in der Android-App).
    „Umwandeln“ gibt es dagegen nur am Desktop, nicht in den Apps.
 9a. **Am Gerät prüfen (Translator-App und Chat-App):** Stapel mit echtem Ordner (SAF, Unterordner anlegen, überschreiben), „Prüfen und reparieren“ in der Translator-App.

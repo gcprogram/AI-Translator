@@ -65,6 +65,27 @@ class OcrLayoutTest {
     }
 
     @Test
+    fun initialBesideTallLine() {
+        // entzerrte Seite: zwei hohe Zeilen nebeneinander, links Initiale samt zweiter Zeile, rechts die erste ohne „W“
+        val body = (0 until 6).map { OcrLine(50.0, 400.0 + 22 * it, 600.0, 420.0 + 22 * it, "Sie befanden sich vor einem Auditorium im Inneren") }
+        val lines = listOf(
+            OcrLine(120.0, 300.0, 400.0, 342.0, "as in aller Welt geht da nur vor sich?«, wunderte"),
+            OcrLine(50.0, 300.0, 260.0, 345.0, "» We Gaoshun."),
+        ) + body
+        val spots = OcrLayout.findInitials(lines)
+        assertEquals(1, spots.size)
+        assertEquals(listOf(1, 0), listOf(spots[0].index) + spots[0].followers)
+        assertEquals('W', spots[0].letter)
+        assertTrue(spots[0].quote)
+        val right = listOf(
+            OcrLine(118.0, 302.0, 600.0, 320.0, "as in aller Welt geht da nur vor sich?«, wunderte"),
+            OcrLine(118.0, 322.0, 400.0, 340.0, "sich Gaoshun."),
+        )
+        val out = OcrLayout.applyInitial(lines, spots[0], right)
+        assertEquals(listOf("»Was in aller Welt geht da nur vor sich?«, wunderte", "sich Gaoshun."), out.take(2).map { it.text })
+    }
+
+    @Test
     fun tallHeadingIsNoInitial() {
         val lines = listOf(OcrLine(50.0, 100.0, 600.0, 160.0, "Lehrstunde im Inneren Palast")) +
             (0 until 6).map { OcrLine(50.0, 200.0 + 22 * it, 600.0, 220.0 + 22 * it, "Sie befanden sich vor einem Auditorium im Inneren") }

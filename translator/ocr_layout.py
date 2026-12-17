@@ -397,19 +397,21 @@ def _initial_letter(text: str) -> tuple[str, bool] | None:
 
 
 def find_initials(lines: list[Line]) -> list[InitialSpot]:
-    """Hohe Zeilen am Absatzanfang, neben deren Ende eingerückte Zeilen beginnen: dort steht eine Initiale."""
+    """Hohe Zeilen am Absatzanfang mit Zeilen daneben (Mitte in ihrer Höhe, weiter rechts beginnend): dort steht eine Initiale.
+    Tesseract liefert entweder eine hohe Zeile mit der ersten Textzeile und die zweite eingerückt darunter oder (auf entzerrten
+    Seiten) zwei hohe Zeilen nebeneinander: links „» We Gaoshun.“, rechts „as in aller Welt …“."""
     h = body_height(lines)
     if h <= 0:
         return []
     spots: list[InitialSpot] = []
     for i, line in enumerate(lines):
-        if line.image is not None or line.h < INITIAL * h or letters(line.text) < 10:
+        if line.image is not None or line.h < INITIAL * h or letters(line.text) < 6:
             continue
         found = _initial_letter(line.text)
         if found is None:
             continue
         followers = [j for j, other in enumerate(lines)
-                     if j != i and other.image is None and other.y0 > line.y0 + 0.3 * h
+                     if j != i and other.image is None and (other.y0 + other.y1) / 2 > line.y0 + 0.3 * h
                      and (other.y0 + other.y1) / 2 < line.y1 + 0.2 * h
                      and other.x0 > line.x0 + 1.5 * h and other.x0 < line.x1]
         if not followers:

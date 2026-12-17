@@ -360,17 +360,21 @@ object OcrLayout {
         return null
     }
 
-    /** Hohe Zeilen am Absatzanfang, neben deren Ende eingerückte Zeilen beginnen: dort steht eine Initiale. */
+    /**
+     * Hohe Zeilen am Absatzanfang mit Zeilen daneben (Mitte in ihrer Höhe, weiter rechts beginnend): dort steht eine Initiale.
+     * Tesseract liefert entweder eine hohe Zeile mit der ersten Textzeile und die zweite eingerückt darunter oder (auf entzerrten
+     * Seiten) zwei hohe Zeilen nebeneinander: links „» We Gaoshun.“, rechts „as in aller Welt …“.
+     */
     fun findInitials(lines: List<OcrLine>): List<InitialSpot> {
         val h = bodyHeight(lines)
         if (h <= 0) return emptyList()
         val spots = mutableListOf<InitialSpot>()
         lines.forEachIndexed { i, line ->
-            if (line.image != null || line.h < INITIAL * h || letters(line.text) < 10) return@forEachIndexed
+            if (line.image != null || line.h < INITIAL * h || letters(line.text) < 6) return@forEachIndexed
             val (letter, quote) = initialLetter(line.text) ?: return@forEachIndexed
             val followers = lines.indices.filter { j ->
                 val o = lines[j]
-                j != i && o.image == null && o.y0 > line.y0 + 0.3 * h && o.cy < line.y1 + 0.2 * h &&
+                j != i && o.image == null && o.cy > line.y0 + 0.3 * h && o.cy < line.y1 + 0.2 * h &&
                     o.x0 > line.x0 + 1.5 * h && o.x0 < line.x1
             }
             if (followers.isEmpty()) return@forEachIndexed

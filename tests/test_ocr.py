@@ -68,6 +68,17 @@ class LayoutTests(unittest.TestCase):
         # liefert die neue Erkennung kaum Text, bleibt alles, wie es war
         self.assertIs(lines, apply_initial(lines, spot, [Line(108, 302, 200, 320, "as")]))
 
+    def test_initial_beside_tall_line(self):
+        # entzerrte Seite: zwei hohe Zeilen nebeneinander, links Initiale samt zweiter Zeile, rechts die erste ohne „W“
+        body = [Line(50, 400 + 22 * i, 600, 420 + 22 * i, "Sie befanden sich vor einem Auditorium im Inneren") for i in range(6)]
+        lines = [Line(120, 300, 400, 342, "as in aller Welt geht da nur vor sich?«, wunderte"),
+                 Line(50, 300, 260, 345, "» We Gaoshun.")] + body
+        spots = find_initials(lines)
+        self.assertEqual([(1, [0], "W", True)], [(s.index, s.followers, s.letter, s.quote) for s in spots])
+        right = [Line(118, 302, 600, 320, "as in aller Welt geht da nur vor sich?«, wunderte"), Line(118, 322, 400, 340, "sich Gaoshun.")]
+        out = apply_initial(lines, spots[0], right)
+        self.assertEqual(["»Was in aller Welt geht da nur vor sich?«, wunderte", "sich Gaoshun."], [ln.text for ln in out[:2]])
+
     def test_tall_heading_is_no_initial(self):
         lines = [Line(50, 100, 600, 160, "Lehrstunde im Inneren Palast")] + [
             Line(50, 200 + 22 * i, 600, 220 + 22 * i, "Sie befanden sich vor einem Auditorium im Inneren") for i in range(6)]
