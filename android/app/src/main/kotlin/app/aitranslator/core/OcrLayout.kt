@@ -34,6 +34,8 @@ class OcrPage(
     val ordered: Boolean = false,
 ) {
     var footnotes: List<OcrLine> = emptyList()
+    /** Gedruckte Seitenzahl (nur bei Bildordnern gesucht, zum Sortieren). */
+    var number: Int? = null
 }
 
 object OcrLayout {
@@ -150,6 +152,72 @@ object OcrLayout {
         page.lines = page.lines.filterNot { ln ->
             ln.image == null && ln in edge && PAGE_NUMBER.matches(ln.text) && (ln.y1 <= top || ln.y0 >= bottom) && ln.h < HEADING * h
         }.toMutableList()
+    }
+
+    private val ARABIC = Regex("^[^\\p{L}\\p{N}_]*(\\d{1,4})[^\\p{L}\\p{N}_]*$") // Striche/Punkte/Ränder („– 63 –“, „64|“) drumherum
+    const val MAX_GAP_SEARCH = 1000
+
+    /** Text, der nur aus einer Seitenzahl besteht („63“, „– 63 –“), als Zahl. */
+    fun parsePageNumber(text: String): Int? =
+        ARABIC.matchEntire(text.trim())?.groupValues?.get(1)?.toInt()?.takeIf { it > 0 }
+
+    /** Gedruckte Seitenzahl (arabisch) aus den Zeilen oben oder unten auf der Seite, wie [removePageNumbers] sie findet. */
+    fun pageNumber(page: OcrPage): Int? {
+        val h = bodyHeight(page.lines)
+        val top = page.height * EDGE
+        val bottom = page.height * (1 - EDGE)
+        val text = page.lines.filter { it.image == null && cleanText(it.text).isNotEmpty() }.sortedBy { it.y0 }
+        for (ln in text.takeLast(2) + text.take(2)) {
+            val number = parsePageNumber(cleanText(ln.text)) ?: continue
+            if ((ln.y1 <= top || ln.y0 >= bottom) && ln.h < HEADING * h) return number
+        }
+        return null
+    }
+
+    /**
+     * Reihenfolge der Seiten (Indizes) nach gedruckter Seitenzahl. Seiten ohne Zahl (Kapitelanfänge, nicht gelesen) bekommen, je Lauf
+     * zwischen zwei Seiten mit Zahl, freie Nummern: zuerst dazwischen, dann davor (absteigend), dann danach (am Ende nur danach). Ein
+     * Kapitelanfang ohne Zahl, der beim Fotografieren hinter Seite 63 geriet, obwohl 64 folgt, wird so 62. Mit weniger als zwei
+     * Seitenzahlen bleibt alles, wie es ist; gleiche Zahlen behalten ihre Reihenfolge. Zahlen weit weg von den übrigen (mehr als
+     * dreimal so viele Seiten wie Bilder vom Median) gelten als verlesen („76“ aus einem Inhaltsverzeichnis) und fallen weg.
+     */
+    fun pageOrder(input: List<Int?>): List<Int> {
+        val known = input.filterNotNull().sorted()
+        val numbers = if (known.isEmpty()) input else {
+            val mid = known[known.size / 2]
+            input.map { n -> n?.takeIf { abs(it - mid) <= 3 * input.size + 5 } }
+        }
+        if (numbers.count { it != null } < 2) return input.indices.toList()
+        val keys = numbers.toMutableList()
+        val taken = numbers.filterNotNull().toMutableSet()
+        var i = 0
+        while (i < numbers.size) {
+            if (numbers[i] != null) { i++; continue }
+            var end = i
+            while (end < numbers.size && numbers[end] == null) end++
+            val prev = (i - 1 downTo 0).firstNotNullOfOrNull { numbers[it] }
+            val next = if (end < numbers.size) numbers[end] else null
+            val need = end - i
+            val free = mutableListOf<Int>()
+            if (prev != null && next != null) free += (prev + 1 until next).filter { it !in taken }.take(need)
+            val low = prev ?: next!!
+            var k = low - 1
+            while (next != null && free.size < need && low - k < MAX_GAP_SEARCH) { // am Ende: nur danach; Schlüssel ≤ 0 sind erlaubt
+                if (k !in taken) free += k
+                k--
+            }
+            k = (next ?: prev!!) + 1
+            while (free.size < need) {
+                if (k !in taken) free += k
+                k++
+            }
+            for ((j, n) in (i until end).zip(free.sorted())) {
+                keys[j] = n
+                taken += n
+            }
+            i = end
+        }
+        return numbers.indices.sortedWith(compareBy({ keys[it]!! }, { it }))
     }
 
     private fun headerKey(text: String): String = text.replace(DIGITS, "").trim(' ', '-', '–', '—', '.', '|').lowercase()

@@ -13,7 +13,7 @@ import logging
 import math
 import re
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -22,7 +22,8 @@ from .downloader import DownloadError, download_file
 from .images import ImageCollector, image_id_of_line, image_token, sniff_mime, sniff_size
 from .langdetect import _WORDS, detect_language
 from .ocr_check import PageView
-from .ocr_layout import Line, Page, apply_initial, build_text, find_initials, is_good_line, letters
+from .ocr_layout import (Line, Page, apply_initial, build_text, find_initials, is_good_line, letters, page_number, page_order,
+                         parse_page_number)
 
 log = logging.getLogger(__name__)
 
@@ -116,6 +117,7 @@ class OcrOptions:
     dpi: int = OCR_DPI
     previews: bool = True                   # Seitenbilder für die Prüfansicht behalten
     dewarp: bool = True                     # gewölbte Seiten (Handyfotos) geraderücken, siehe dewarp.py
+    page_numbers: bool = False              # gedruckte Seitenzahl suchen (Bildordner: Seiten danach sortieren)
 
 
 Progress = Callable[[int, int, str], None]
@@ -311,7 +313,40 @@ class OcrEngine:
             lines = [ln for ln in lines if is_good_line(ln.text) or not any(_inside(ln, f) for f in figures)]
         if self.options.previews:
             self.views.append(self._preview(scan, rotation, lines, width, height))
-        return Page(lines + figures, width, height, ordered=True)
+        page = Page(lines + figures, width, height, ordered=True)
+        if self.options.page_numbers:
+            page.number = page_number(page) or self._find_page_number(scan, rotation)
+        return page
+
+    def _find_page_number(self, scan: _Scan, rotation: float) -> int | None:
+        """Seitenzahl, die Tesseract im ganzen Bild übergangen hat (allein stehend, oft im Schatten am Seitenrand): frei stehende
+        Zifferngruppen im oberen und unteren Randstreifen eng ausschneiden und einzeln lesen (siehe `page_number_boxes`)."""
+        if not _has_numpy():
+            return None
+        import numpy as np
+        import pymupdf
+
+        from . import dewarp
+
+        dpi = self.options.dpi
+        zoom = dpi / scan.units_per_inch
+        gray = scan.page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom).prerotate(rotation), colorspace=pymupdf.csGRAY, alpha=False)
+        a = dewarp.to_array(self._follow_bend(normalize_background(gray, dpi), rotation, dpi))
+        for relative in (True, False):
+            for crop in page_number_boxes(a, dpi, relative):
+                self._check_cancel()
+                pix = pymupdf.Pixmap(pymupdf.csGRAY, crop.shape[1], crop.shape[0], np.ascontiguousarray(crop).tobytes(), False)
+                pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+                pix.set_dpi(dpi, dpi)
+                try:
+                    data = pix.pdfocr_tobytes(language=self._lang, tessdata=str(self.options.tessdata))
+                except Exception:  # noqa: BLE001 – nur ein Zusatz, die Seite ist schon erkannt
+                    return None
+                with pymupdf.open("pdf", data) as doc:
+                    number = parse_page_number(doc[0].get_text())
+                if number is not None:
+                    return number
+        return None
 
     def _preview(self, scan: _Scan, rotation: float, lines: list[Line], width: float, height: float) -> PageView:
         """Kleines Graubild der aufgerichteten Seite (JPEG) mit den erkannten Zeilen, für die Prüfansicht."""
@@ -349,6 +384,80 @@ class OcrEngine:
             if data:
                 figures.append(Line(*rect, image=self.images.add(data, "image/jpeg")))
         return figures
+
+
+PAGE_NUMBER_BAND = 0.12      # oberer/unterer Streifen (Anteil der Höhe), in dem eine Seitenzahl gesucht wird
+DIGIT_MIN_INCH = 0.07        # Ziffernhöhe mindestens …
+DIGIT_MAX_INCH = 0.2         # … und höchstens (auch Ziffernbreite)
+DIGIT_GAP_INCH = 0.06        # Ziffern einer Zahl liegen so dicht beieinander
+NUMBER_MAX_INCH = 0.6        # eine Seitenzahl ist höchstens so breit
+NUMBER_ALONE_INCH = 0.35     # … und hat so weit keine andere Schwärze neben sich (halb so weit darüber/darunter)
+NUMBER_DARK = 90             # feste Schwelle (ausgeglichenes Bild): Druckerschwärze
+NUMBER_RELATIVE = 0.65       # Schwelle relativ zur hellsten Umgebung (Ziffern im Schatten)
+
+
+def _max_filter(a, radius: int):
+    """Maximum über ein Quadrat mit Kantenlänge 2·radius+1 (getrennt nach Richtungen, Verschiebungen 1, 2, 4, …)."""
+    import numpy as np
+
+    out = a.copy()
+    for axis in (0, 1):
+        done = 0
+        step = 1
+        while done < radius:
+            s = min(step, radius - done)
+            moved = out.copy()
+            if axis == 0:
+                moved[s:] = np.maximum(moved[s:], out[:-s])
+                moved[:-s] = np.maximum(moved[:-s], out[s:])
+            else:
+                moved[:, s:] = np.maximum(moved[:, s:], out[:, :-s])
+                moved[:, :-s] = np.maximum(moved[:, :-s], out[:, s:])
+            out = moved
+            done += s
+            step *= 2
+    return out
+
+
+def page_number_boxes(gray, dpi: int, relative: bool) -> list:
+    """Frei stehende Zifferngruppen im oberen und unteren Randstreifen eines ausgeglichenen Graubilds (numpy, uint8), jeweils als
+    eng ausgeschnittenes Schwarzweißbild mit weißem Rand, unten zuerst. [relative]: Schwelle relativ zur Umgebung (findet Ziffern
+    im Schatten am Seitenrand), sonst feste Schwelle (findet Ziffern direkt auf einem Schattenrand, der sonst mit ihnen verschmilzt)."""
+    import numpy as np
+
+    h, w = gray.shape
+    band_h = int(PAGE_NUMBER_BAND * h)
+    found = []
+    for y0 in (h - band_h, 0):
+        band = gray[y0:y0 + band_h].astype(np.float32)
+        if relative:
+            dark = band < NUMBER_RELATIVE * _max_filter(band, int(0.05 * dpi))
+        else:
+            dark = band < NUMBER_DARK
+        mask = dark.astype(np.uint8)
+        comps = [c for c in _components(bytearray(mask.tobytes()), w, band_h) if c[4] >= 20]
+        digits = sorted(c for c in comps if DIGIT_MIN_INCH * dpi <= c[3] - c[1] + 1 <= DIGIT_MAX_INCH * dpi
+                        and c[2] - c[0] + 1 <= DIGIT_MAX_INCH * dpi)
+        groups: list[list[int]] = []
+        for c in digits:
+            g = groups[-1] if groups else None
+            if g and c[0] - g[2] < DIGIT_GAP_INCH * dpi and abs(c[1] - g[1]) < 0.05 * dpi:
+                groups[-1] = [g[0], min(g[1], c[1]), max(g[2], c[2]), max(g[3], c[3]), g[4] + 1]
+            else:
+                groups.append([c[0], c[1], c[2], c[3], 1])
+        m = NUMBER_ALONE_INCH * dpi
+        for x0, gy0, x1, gy1, count in groups:
+            if count > 4 or x1 - x0 > NUMBER_MAX_INCH * dpi or x1 - x0 + 1 < 0.3 * (gy1 - gy0 + 1):
+                continue  # zu breit für eine Zahl, oder ein dünner Strich (Seitenrand, liest sich als „1“)
+            near = [c for c in comps if not (c[0] >= x0 and c[2] <= x1 and c[1] >= gy0 - 2 and c[3] <= gy1 + 2)
+                    and c[2] > x0 - m and c[0] < x1 + m and c[3] > gy0 - m / 2 and c[1] < gy1 + m / 2]
+            if near:
+                continue
+            pad = 20
+            crop = np.full((gy1 - gy0 + 1 + 2 * pad, x1 - x0 + 1 + 2 * pad), 255, np.uint8)
+            crop[pad:-pad, pad:-pad] = np.where(mask[gy0:gy1 + 1, x0:x1 + 1] > 0, 0, 255)
+            found.append(crop)
+    return found
 
 
 BACKGROUND_INCH = 0.16  # Kantenlänge der Felder, in denen die Papierhelligkeit geschätzt wird (größer als ein Buchstabenstrich)
@@ -666,13 +775,20 @@ def ocr_document(path: Path | str, images: ImageCollector | None, options: OcrOp
         files = image_files(path)
         if not files:
             raise OcrError("Der Ordner enthält keine JPG- oder PNG-Bilder.")
+        engine.options = replace(options, page_numbers=True)
         pages = []
         for i, file in enumerate(files):
             report(i, len(files), f"Bild {i + 1}/{len(files)}: {file.name}")
             with pymupdf.open(file) as doc:
                 pages.append(engine.recognize(_image_scan(doc)))
         report(len(files), len(files), "Fertig")
-        return OcrResult(build_text(pages), len(files), engine.detected, engine.views)
+        # Fotos geraten beim Zuschneiden oder mit zwei Kameras leicht durcheinander: nach gedruckter Seitenzahl sortieren
+        order = page_order([p.number for p in pages])
+        pages = [pages[i] for i in order]
+        views = [engine.views[i] for i in order] if len(engine.views) == len(order) else engine.views
+        if order != sorted(order):
+            log.info("OCR: Bilder nach Seitenzahl umsortiert: %s", [files[i].name for i in order])
+        return OcrResult(build_text(pages), len(files), engine.detected, views)
 
     ext = path.suffix.lower()
     if ext in IMAGE_EXTENSIONS:

@@ -61,6 +61,7 @@ class Page:
     height: float
     footnotes: list[Line] = field(default_factory=list)
     ordered: bool = False  # Zeilen stehen schon in Lesereihenfolge (Tesseract erkennt Spalten selbst)
+    number: int | None = None  # gedruckte Seitenzahl (nur bei Bildordnern gesucht, zum Sortieren)
 
 
 def clean_text(text: str) -> str:
@@ -178,6 +179,74 @@ def remove_page_numbers(page: Page) -> None:
     page.lines = [ln for ln in page.lines
                   if not (ln.image is None and id(ln) in edge and _PAGE_NUMBER.match(ln.text)
                           and (ln.y1 <= top or ln.y0 >= bottom) and ln.h < HEADING * h)]
+
+
+_ARABIC = re.compile(r"^[^\w]*(\d{1,4})[^\w]*$")  # Striche/Punkte/Ränder („– 63 –“, „64|“) drumherum
+MAX_GAP_SEARCH = 1000  # so weit wird für Seiten ohne Zahl eine freie Nummer davor gesucht
+
+
+def parse_page_number(text: str) -> int | None:
+    """Text, der nur aus einer Seitenzahl besteht („63“, „– 63 –“), als Zahl."""
+    m = _ARABIC.match(text.strip())
+    return int(m.group(1)) if m and int(m.group(1)) > 0 else None
+
+
+def page_number(page: Page) -> int | None:
+    """Gedruckte Seitenzahl (arabisch) aus den Zeilen oben oder unten auf der Seite, wie `remove_page_numbers` sie findet."""
+    h = body_height(page.lines)
+    top, bottom = page.height * EDGE, page.height * (1 - EDGE)
+    text_lines = sorted((ln for ln in page.lines if ln.image is None and clean_text(ln.text)), key=lambda ln: ln.y0)
+    for ln in text_lines[-2:] + text_lines[:2]:
+        number = parse_page_number(clean_text(ln.text))
+        if number is not None and (ln.y1 <= top or ln.y0 >= bottom) and ln.h < HEADING * h:
+            return number
+    return None
+
+
+def page_order(numbers: list[int | None]) -> list[int]:
+    """Reihenfolge der Seiten (Indizes) nach gedruckter Seitenzahl. Seiten ohne Zahl (Kapitelanfänge, nicht gelesen) bekommen,
+    je Lauf zwischen zwei Seiten mit Zahl, freie Nummern: zuerst dazwischen, dann davor (absteigend), dann danach (am Ende nur danach). Ein
+    Kapitelanfang ohne Zahl, der beim Fotografieren hinter Seite 63 geriet, obwohl 64 folgt, wird so 62. Mit weniger als zwei
+    Seitenzahlen bleibt alles, wie es ist; gleiche Zahlen behalten ihre Reihenfolge. Zahlen weit weg von den übrigen (mehr als
+    dreimal so viele Seiten wie Bilder vom Median) gelten als verlesen („76“ aus einem Inhaltsverzeichnis) und fallen weg."""
+    known = sorted(n for n in numbers if n is not None)
+    if known:
+        mid = known[len(known) // 2]
+        numbers = [n if n is not None and abs(n - mid) <= 3 * len(numbers) + 5 else None for n in numbers]
+    if sum(n is not None for n in numbers) < 2:
+        return list(range(len(numbers)))
+    keys = list(numbers)
+    taken = {n for n in numbers if n is not None}
+    i = 0
+    while i < len(numbers):
+        if numbers[i] is not None:
+            i += 1
+            continue
+        end = i
+        while end < len(numbers) and numbers[end] is None:
+            end += 1
+        prev = next((numbers[j] for j in range(i - 1, -1, -1) if numbers[j] is not None), None)
+        nxt = numbers[end] if end < len(numbers) else None
+        need = end - i
+        free: list[int] = []
+        if prev is not None and nxt is not None:
+            free += [k for k in range(prev + 1, nxt) if k not in taken][:need]
+        low = prev if prev is not None else nxt
+        k = low - 1
+        while nxt is not None and len(free) < need and low - k < MAX_GAP_SEARCH:  # am Ende: nur danach; Schlüssel ≤ 0 sind erlaubt
+            if k not in taken:
+                free.append(k)
+            k -= 1
+        k = (nxt if nxt is not None else prev) + 1
+        while len(free) < need:
+            if k not in taken:
+                free.append(k)
+            k += 1
+        for j, n in zip(range(i, end), sorted(free)):
+            keys[j] = n
+            taken.add(n)
+        i = end
+    return sorted(range(len(numbers)), key=lambda j: (keys[j], j))
 
 
 def _header_key(text: str) -> str:

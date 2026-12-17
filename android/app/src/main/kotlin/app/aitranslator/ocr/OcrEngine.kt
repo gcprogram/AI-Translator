@@ -274,6 +274,33 @@ class OcrEngine(
         return Bitmap.createBitmap(OcrDewarp.applyArgb(pixels, w, h, bend, dpi.toDouble() / measuredDpi), w, h, Bitmap.Config.ARGB_8888)
     }
 
+    /** Gedruckte Seitenzahl suchen ([OcrPage.number]); bei Bildordnern, um die Seiten danach zu sortieren. */
+    var pageNumbers = false
+
+    /**
+     * Seitenzahl, die Tesseract im ganzen Bild übergangen hat (allein stehend, oft im Schatten am Seitenrand): frei stehende
+     * Zifferngruppen im oberen und unteren Randstreifen eng ausschneiden und einzeln lesen ([OcrImage.pageNumberBoxes]).
+     */
+    private fun findPageNumber(source: PageSource, rotation: Double): Int? {
+        val bitmap = source.render(dpi, rotation)
+        val w = bitmap.width
+        val h = bitmap.height
+        val gray = straighten(OcrImage.normalizeBackground(grayOf(bitmap), w, h, dpi), w, h, rotation, dpi)
+        bitmap.recycle()
+        val api = tess()
+        for (relative in listOf(true, false)) {
+            for (crop in OcrImage.pageNumberBoxes(gray, w, h, dpi, relative)) {
+                checkCancel()
+                api.setVariable("user_defined_dpi", dpi.toString())
+                api.setImage(crop.pixels, crop.width, crop.height, 1, crop.width)
+                val text = api.utF8Text.orEmpty()
+                api.clear()
+                OcrLayout.parsePageNumber(text)?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun score(lines: List<OcrLine>) = OcrImage.orientationScore(lines.map { it.text }, words)
 
     private fun decideLanguage(lines: List<OcrLine>): Boolean {
@@ -352,7 +379,9 @@ class OcrEngine(
             lines = lines.filter { ln -> OcrLayout.isGoodLine(ln.text) || figures.none { f -> inside(ln, f) } }
         }
         if (previews) views += preview(source, rot, lines, width, height)
-        return OcrPage((lines + figures).toMutableList(), width, height, ordered = true)
+        val page = OcrPage((lines + figures).toMutableList(), width, height, ordered = true)
+        if (pageNumbers) page.number = OcrLayout.pageNumber(page) ?: findPageNumber(source, rot)
+        return page
     }
 
     /** Kleines Bild der aufgerichteten Seite (JPEG) mit den erkannten Zeilen, für die Prüfansicht. */

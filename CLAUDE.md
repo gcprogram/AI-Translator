@@ -138,6 +138,13 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   und verliert die Buchstaben daneben („»W|as“ → „)) WW“/„y) Ws“). Erkannt an: Zeile ≥1,4× Zeilenhöhe, erstes Wort mit Großbuchstabe ≤2 Zeichen (sonst verschmolzene
   gewölbte Zeilen, vier Fehlalarme an den Fotos vom 02.12.), daneben eingerückte Zeilen innerhalb ihrer Höhe. Der Bereich rechts davon wird allein erkannt
   (Python: Ausschnitt des Pixmaps, Android: `setRectangle`), Buchstabe und Anführungszeichen kommen davor. Geprüft an `AI-Chat-MCP/OCR+TEXT` (gitignored).
+  **Bildordner nach Seitenzahl sortiert** (18.12., `ocr_layout.page_number/page_order/parse_page_number`, `ocr.page_number_boxes`, Kotlin `OcrLayout.pageNumber/pageOrder`,
+  `OcrImage.pageNumberBoxes`, `OcrDocuments.recognizeImages`; nur Bildordner, PDFs behalten ihre Reihenfolge): Seitenzahl aus den Randzeilen; fehlt sie (Tesseract übergeht allein
+  stehende Zahlen im Randschatten oft), werden frei stehende Zifferngruppen im oberen/unteren 12-%-Streifen eng ausgeschnitten und einzeln gelesen (erst Schwelle relativ zur
+  hellsten Umgebung, dann fest < 90; dünne Striche zählen nicht, sonst wird der Seitenrand zur „1“). Seiten ohne Zahl bekommen je Lauf freie Nummern: dazwischen, sonst davor,
+  am Ende danach (Kapitelanfang hinter 63 fotografiert, obwohl 64 folgt → 62). Ausreißer (> 3×Bildzahl+5 vom Median, z. B. „76“ aus einem Inhaltsverzeichnis) zählen nicht;
+  unter zwei Zahlen bleibt die Dateireihenfolge. Seitenbilder der Prüfansicht werden mitsortiert. Geprüft an `OCR+TEXT` (63/64/65 gefunden, Kapitelseite davor) und den Fotos
+  vom 02.12. (Reihenfolge bleibt). Kostet ca. 1 s je Bild ohne erkannte Zahl.
   **Trennung mit falsch gelesenem Großbuchstaben**: „seuf-“ + „Zend“ → „seufzend“, wenn der Teil vor dem Strich klein ist (≥2 Buchstaben).
   Abläufe: Knopf „Texterkennung (OCR)…“ (Datei oder Bildordner, Sprachen laden, Ergebnis korrigierbar, „Speichern als…“, „Bilder entfernen“, „Übersetzen“);
   „Datei übersetzen…“ fragt bei Dokumenten ohne Text (`check_has_text`) bzw. bei gemischten PDFs (Einstellung `ocr_mixed`, Standard aus = ganzes Dokument

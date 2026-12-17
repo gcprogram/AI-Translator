@@ -54,12 +54,16 @@ object OcrDocuments {
     /** Bilder in der gegebenen Reihenfolge (Ordner); [load] liest ein Bild erst, wenn es dran ist. */
     fun recognizeImages(names: List<String>, load: (Int) -> ByteArray, engine: OcrEngine, progress: OcrProgress = { _, _, _ -> }): OcrResult {
         if (names.isEmpty()) throw OcrException("Der Ordner enthält keine JPG- oder PNG-Bilder.")
+        engine.pageNumbers = true
         val pages = names.mapIndexed { i, name ->
             progress(i, names.size, "Bild ${i + 1}/${names.size}: $name")
             engine.recognize(ImagePageSource(load(i)))
         }
         progress(names.size, names.size, "Fertig")
-        return OcrResult(OcrLayout.buildText(pages), names.size, engine.detected, engine.views.toList())
+        // Fotos geraten beim Zuschneiden oder mit zwei Kameras leicht durcheinander: nach gedruckter Seitenzahl sortieren
+        val order = OcrLayout.pageOrder(pages.map { it.number })
+        val views = engine.views.toList().let { v -> if (v.size == order.size) order.map { v[it] } else v }
+        return OcrResult(OcrLayout.buildText(order.map { pages[it] }), names.size, engine.detected, views)
     }
 
     /** Dateinamen in natürlicher Reihenfolge (Seite2 vor Seite10). */

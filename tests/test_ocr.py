@@ -9,7 +9,7 @@ from unittest import mock
 
 from translator import ocr
 from translator.images import ImageCollector, image_ids
-from translator.ocr_layout import apply_initial, clean_text, find_initials, Line, Page, build_text, follow_order, is_good_line, order_lines, remove_cut_columns, remove_noise
+from translator.ocr_layout import apply_initial, clean_text, find_initials, Line, Page, build_text, page_number, page_order, follow_order, is_good_line, order_lines, remove_cut_columns, remove_noise
 
 TESSDATA = Path(__file__).resolve().parent.parent / "tessdata"
 HAS_GERMAN = (TESSDATA / "deu.traineddata").is_file()
@@ -47,6 +47,46 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("goldenen Korridor", paragraphs[0])
         self.assertEqual("»Wie enttäuschend«, sagte Donut.", paragraphs[2])
         self.assertIn("One-Night-Stand-Gangs", paragraphs[3])
+
+    def test_page_order(self):
+        self.assertEqual([1, 2, 0], page_order([3, 1, 2]))
+        # Kapitelanfang ohne Zahl, hinter Seite 63 fotografiert, obwohl 64 folgt: wird 62
+        self.assertEqual([1, 0, 2, 3], page_order([63, None, 64, 65]))
+        self.assertEqual([0, 1, 2], page_order([10, None, 12]))           # Lücke dazwischen
+        self.assertEqual([1, 2, 0, 3], page_order([5, None, None, 6]))   # zwei ohne Zahl, Reihenfolge bleibt
+        self.assertEqual([0, 1, 2], page_order([3, 4, None]))           # am Ende: danach
+        self.assertEqual([0, 1, 2, 3], page_order([None, None, 1, 2]))  # am Anfang: davor
+        self.assertEqual([0, 1, 2], page_order([7, None, None]))        # nur eine Zahl: nichts ändern
+        # verlesene Zahl weit weg (Inhaltsverzeichnis) zählt nicht
+        self.assertEqual(list(range(9)), page_order([None, None, None, 76, 5, None, 7, None, 9]))
+
+    def test_page_number_from_lines(self):
+        body = [Line(50, 100 + 22 * i, 600, 120 + 22 * i, "Sie befanden sich vor einem Auditorium im Inneren") for i in range(20)]
+        self.assertEqual(63, page_number(Page(body + [Line(300, 860, 330, 880, "63")], 700, 900)))
+        self.assertEqual(12, page_number(Page([Line(300, 20, 340, 40, "– 12 –")] + body, 700, 900)))
+        self.assertIsNone(page_number(Page(body + [Line(300, 860, 330, 880, "XII")], 700, 900)))  # nur arabische Ziffern
+        self.assertIsNone(page_number(Page(body + [Line(300, 600, 330, 620, "63")], 700, 900)))   # nicht am Rand
+        self.assertIsNone(page_number(Page(body, 700, 900)))
+
+    @unittest.skipUnless(ocr._has_numpy(), "numpy fehlt")
+    def test_page_number_boxes(self):
+        import numpy as np
+
+        img = np.full((3000, 2000), 255, np.uint8)
+        for row in range(20):  # Fließtext in der Mitte
+            img[600 + row * 80:626 + row * 80, 200:1800] = 30
+        img[2850:2880, 960:978] = 30   # „6“
+        img[2850:2880, 984:1002] = 30  # „3“
+        img[2800:2860, 20:23] = 30     # Strich am Seitenrand (keine Ziffer)
+        img[2840:2900, 1600:1617] = 30  # Ziffer neben einer Zeile …
+        img[2850:2870, 1650:1900] = 30  # … ist keine Seitenzahl
+        boxes = ocr.page_number_boxes(img, 300, True)
+        self.assertEqual(1, len(boxes))
+        self.assertEqual((30 + 40, 42 + 40), boxes[0].shape)
+        self.assertEqual(0, boxes[0][25, 25])
+        # direkt auf einem Schattenrand: relativ verschmilzt die Zahl mit dem Rand, mit fester Schwelle nicht
+        img[2885:3000, :] = 150
+        self.assertEqual(1, len(ocr.page_number_boxes(img, 300, False)))
 
     def test_initial_spanning_two_lines(self):
         # Tesseract las „»W|as in aller Welt“ als eine hohe Zeile „)) WW in aller Welt“; rechts davon wird neu erkannt

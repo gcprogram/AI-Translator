@@ -1,6 +1,7 @@
 package app.aitranslator.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,6 +38,53 @@ class OcrLayoutTest {
         assertTrue("goldenen Korridor" in paragraphs[0])
         assertEquals("»Wie enttäuschend«, sagte Donut.", paragraphs[2])
         assertTrue("One-Night-Stand-Gangs" in paragraphs[3])
+    }
+
+    @Test
+    fun pageOrder() {
+        assertEquals(listOf(1, 2, 0), OcrLayout.pageOrder(listOf(3, 1, 2)))
+        // Kapitelanfang ohne Zahl, hinter Seite 63 fotografiert, obwohl 64 folgt: wird 62
+        assertEquals(listOf(1, 0, 2, 3), OcrLayout.pageOrder(listOf(63, null, 64, 65)))
+        assertEquals(listOf(0, 1, 2), OcrLayout.pageOrder(listOf(10, null, 12)))
+        assertEquals(listOf(1, 2, 0, 3), OcrLayout.pageOrder(listOf(5, null, null, 6)))
+        assertEquals(listOf(0, 1, 2), OcrLayout.pageOrder(listOf(3, 4, null)))
+        assertEquals(listOf(0, 1, 2, 3), OcrLayout.pageOrder(listOf(null, null, 1, 2)))
+        assertEquals(listOf(0, 1, 2), OcrLayout.pageOrder(listOf(7, null, null)))
+        // verlesene Zahl weit weg (Inhaltsverzeichnis) zählt nicht
+        assertEquals((0 until 9).toList(), OcrLayout.pageOrder(listOf(null, null, null, 76, 5, null, 7, null, 9)))
+    }
+
+    @Test
+    fun pageNumberFromLines() {
+        val body = (0 until 20).map { OcrLine(50.0, 100.0 + 22 * it, 600.0, 120.0 + 22 * it, "Sie befanden sich vor einem Auditorium im Inneren") }
+        fun page(extra: List<OcrLine>) = OcrPage((body + extra).toMutableList(), 700.0, 900.0)
+        assertEquals(63, OcrLayout.pageNumber(page(listOf(OcrLine(300.0, 860.0, 330.0, 880.0, "63")))))
+        assertEquals(12, OcrLayout.pageNumber(page(listOf(OcrLine(300.0, 20.0, 340.0, 40.0, "– 12 –")))))
+        assertEquals(64, OcrLayout.parsePageNumber("64|"))
+        assertNull(OcrLayout.pageNumber(page(listOf(OcrLine(300.0, 860.0, 330.0, 880.0, "XII")))))
+        assertNull(OcrLayout.pageNumber(page(listOf(OcrLine(300.0, 600.0, 330.0, 620.0, "63")))))
+        assertNull(OcrLayout.pageNumber(page(emptyList())))
+    }
+
+    @Test
+    fun pageNumberBoxes() {
+        val w = 2000
+        val h = 3000
+        val img = ByteArray(w * h) { 255.toByte() }
+        fun fill(y0: Int, y1: Int, x0: Int, x1: Int, v: Int) { for (y in y0 until y1) for (x in x0 until x1) img[y * w + x] = v.toByte() }
+        for (row in 0 until 20) fill(600 + row * 80, 626 + row * 80, 200, 1800, 30) // Fließtext
+        fill(2850, 2880, 960, 978, 30)   // „6“
+        fill(2850, 2880, 984, 1002, 30)  // „3“
+        fill(2800, 2860, 20, 23, 30)     // Strich am Seitenrand
+        fill(2840, 2900, 1600, 1617, 30) // Ziffer neben einer Zeile …
+        fill(2850, 2870, 1650, 1900, 30) // … ist keine Seitenzahl
+        val boxes = OcrImage.pageNumberBoxes(img, w, h, 300, true)
+        assertEquals(1, boxes.size)
+        assertEquals(listOf(42 + 40, 30 + 40), listOf(boxes[0].width, boxes[0].height))
+        assertEquals(0, boxes[0].pixels[25 * boxes[0].width + 25].toInt())
+        // direkt auf einem Schattenrand: mit fester Schwelle gefunden
+        fill(2885, 3000, 0, w, 150)
+        assertEquals(1, OcrImage.pageNumberBoxes(img, w, h, 300, false).size)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package app.aitranslator.core
 
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -233,5 +234,96 @@ object OcrImage {
         if (all.isEmpty()) return 0.0
         if (words.isEmpty()) return lines.count { OcrLayout.isGoodLine(it) }.toDouble() / max(lines.size, 1) * 0.2
         return all.count { it in words }.toDouble() / all.size
+    }
+
+    const val PAGE_NUMBER_BAND = 0.12
+    const val DIGIT_MIN_INCH = 0.07
+    const val DIGIT_MAX_INCH = 0.2
+    const val DIGIT_GAP_INCH = 0.06
+    const val NUMBER_MAX_INCH = 0.6
+    const val NUMBER_ALONE_INCH = 0.35
+    const val NUMBER_DARK = 90
+    const val NUMBER_RELATIVE = 0.65
+
+    /** Schwarzweißbild (0 = schwarz, 255 = weiß), 1 Byte je Punkt. */
+    class Crop(val width: Int, val height: Int, val pixels: ByteArray)
+
+    /** Maximum über ein Quadrat mit Kantenlänge 2·radius+1 (getrennt nach Richtungen, Verschiebungen 1, 2, 4, …). */
+    private fun maxFilter(a: IntArray, w: Int, h: Int, radius: Int): IntArray {
+        var out = a.copyOf()
+        for (axis in 0..1) {
+            var done = 0
+            var step = 1
+            while (done < radius) {
+                val s = min(step, radius - done)
+                val moved = out.copyOf()
+                for (y in 0 until h) for (x in 0 until w) {
+                    val i = y * w + x
+                    if (axis == 0) {
+                        if (y >= s) moved[i] = max(moved[i], out[i - s * w])
+                        if (y + s < h) moved[i] = max(moved[i], out[i + s * w])
+                    } else {
+                        if (x >= s) moved[i] = max(moved[i], out[i - s])
+                        if (x + s < w) moved[i] = max(moved[i], out[i + s])
+                    }
+                }
+                out = moved
+                done += s
+                step *= 2
+            }
+        }
+        return out
+    }
+
+    /**
+     * Frei stehende Zifferngruppen im oberen und unteren Randstreifen eines ausgeglichenen Graubilds, jeweils eng ausgeschnitten mit
+     * weißem Rand, unten zuerst: dort steht eine Seitenzahl, die Tesseract im ganzen Bild oft übergeht. [relative]: Schwelle relativ zur
+     * Umgebung (Ziffern im Schatten am Seitenrand), sonst feste Schwelle (Ziffern direkt auf einem Schattenrand). Gegenstück zu
+     * `page_number_boxes` in translator/ocr.py.
+     */
+    fun pageNumberBoxes(gray: ByteArray, w: Int, h: Int, dpi: Int, relative: Boolean): List<Crop> {
+        val bandH = (PAGE_NUMBER_BAND * h).toInt()
+        val found = mutableListOf<Crop>()
+        for (y0 in listOf(h - bandH, 0)) {
+            val band = IntArray(w * bandH) { gray[y0 * w + it].toInt() and 0xFF }
+            val bg = if (relative) maxFilter(band, w, bandH, (0.05 * dpi).toInt()) else null
+            val mask = ByteArray(w * bandH) { i ->
+                val dark = if (bg != null) band[i] < NUMBER_RELATIVE * bg[i] else band[i] < NUMBER_DARK
+                if (dark) 1 else 0
+            }
+            val comps = components(mask, w, bandH).filter { it.count >= 20 }
+            val digits = comps.filter {
+                val ch = it.y1 - it.y0 + 1
+                ch >= DIGIT_MIN_INCH * dpi && ch <= DIGIT_MAX_INCH * dpi && it.x1 - it.x0 + 1 <= DIGIT_MAX_INCH * dpi
+            }.sortedWith(compareBy({ it.x0 }, { it.y0 }, { it.x1 }, { it.y1 }, { it.count }))
+            val groups = mutableListOf<IntArray>() // x0, y0, x1, y1, Anzahl
+            for (c in digits) {
+                val g = groups.lastOrNull()
+                if (g != null && c.x0 - g[2] < DIGIT_GAP_INCH * dpi && abs(c.y0 - g[1]) < 0.05 * dpi) {
+                    groups[groups.size - 1] = intArrayOf(g[0], min(g[1], c.y0), max(g[2], c.x1), max(g[3], c.y1), g[4] + 1)
+                } else {
+                    groups += intArrayOf(c.x0, c.y0, c.x1, c.y1, 1)
+                }
+            }
+            val m = NUMBER_ALONE_INCH * dpi
+            for ((x0, gy0, x1, gy1, count) in groups.map { it.toList() }) {
+                // zu breit für eine Zahl, oder ein dünner Strich (Seitenrand, liest sich als „1“)
+                if (count > 4 || x1 - x0 > NUMBER_MAX_INCH * dpi || x1 - x0 + 1 < 0.3 * (gy1 - gy0 + 1)) continue
+                val near = comps.any { c ->
+                    !(c.x0 >= x0 && c.x1 <= x1 && c.y0 >= gy0 - 2 && c.y1 <= gy1 + 2) &&
+                        c.x1 > x0 - m && c.x0 < x1 + m && c.y1 > gy0 - m / 2 && c.y0 < gy1 + m / 2
+                }
+                if (near) continue
+                val pad = 20
+                val cw = x1 - x0 + 1 + 2 * pad
+                val chh = gy1 - gy0 + 1 + 2 * pad
+                val pixels = ByteArray(cw * chh) { 255.toByte() }
+                for (y in gy0..gy1) for (x in x0..x1) {
+                    if (mask[y * w + x].toInt() != 0) pixels[(y - gy0 + pad) * cw + (x - x0 + pad)] = 0
+                }
+                found += Crop(cw, chh, pixels)
+            }
+        }
+        return found
     }
 }
