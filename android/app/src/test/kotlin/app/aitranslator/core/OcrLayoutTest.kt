@@ -40,6 +40,21 @@ class OcrLayoutTest {
     }
 
     @Test
+    fun hyphenationWithMisreadCapital() {
+        // „seuf-“ + „Zend“: Tesseract las das z groß; ein kleiner Wortteil vor dem Strich heißt Trennung, nicht Bindestrichwort
+        val lines = body(listOf(
+            15.0 to "Maomao resignierte also und beschloss, wenngleich seuf-",
+            0.0 to "Zend, einen Brief nach Hause zu schicken. Eine x-",
+            0.0 to "Achse und das E-",
+            0.0 to "Mail blieben, wie sie waren, auch am Ende der langen Zeile.",
+        ))
+        val text = OcrLayout.buildText(listOf(page(lines)))
+        assertTrue(text, "wenngleich seufzend, einen Brief" in text)
+        assertTrue(text, "x-Achse" in text)
+        assertTrue(text, "E-Mail" in text)
+    }
+
+    @Test
     fun shortLineWithSentenceEndClosesParagraphWithoutIndent() {
         val lines = body(listOf(
             0.0 to "Der erste Absatz hat keinen Einzug, aber eine kurze letzte",

@@ -334,9 +334,24 @@ object OcrLayout {
 
     private fun endsHyphen(text: String): Boolean = text.length >= 2 && text.last() in "-‐" && text[text.length - 2].isLetter()
 
+    /**
+     * „seuf-“ + „Zend“: Der Wortteil vor dem Strich ist klein (mindestens zwei Buchstaben), die Zeile beginnt groß und klein weiter –
+     * die Erkennung hat einen Kleinbuchstaben groß gelesen (z/Z, s/S, w/W sehen gleich aus). Echte Bindestrichwörter haben einen
+     * großen ersten Teil („One-Night-Stand“) oder sind ein einzelner Buchstabe („x-Achse“).
+     */
+    private fun misreadCapital(text: String, line: String): Boolean {
+        val part = text.dropLast(1).split(Regex("[\\s\\-‐»«„“\"'(]")).last()
+        return part.length >= 2 && part.all { it.isLetter() && it.isLowerCase() } &&
+            line.length >= 2 && line[0].isUpperCase() && line[1].isLowerCase()
+    }
+
     private fun join(text: String, line: String): String = when {
         text.isEmpty() -> line
-        endsHyphen(text) -> if (line.firstOrNull()?.isLowerCase() == true) text.dropLast(1) + line else text + line
+        endsHyphen(text) -> when {
+            line.firstOrNull()?.isLowerCase() == true -> text.dropLast(1) + line
+            misreadCapital(text, line) -> text.dropLast(1) + line[0].lowercaseChar() + line.substring(1)
+            else -> text + line
+        }
         else -> "$text $line"
     }
 

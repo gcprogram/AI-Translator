@@ -48,6 +48,19 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual("»Wie enttäuschend«, sagte Donut.", paragraphs[2])
         self.assertIn("One-Night-Stand-Gangs", paragraphs[3])
 
+    def test_hyphenation_with_misread_capital(self):
+        # „seuf-“ + „Zend“: Tesseract las das z groß; ein kleiner Wortteil vor dem Strich heißt Trennung, nicht Bindestrichwort
+        lines = body([
+            (15, "Maomao resignierte also und beschloss, wenngleich seuf-"),
+            (0, "Zend, einen Brief nach Hause zu schicken. Eine x-"),
+            (0, "Achse und das E-"),
+            (0, "Mail blieben, wie sie waren, auch am Ende der langen Zeile."),
+        ])
+        text = build_text([Page(lines, 595, 842)])
+        self.assertIn("wenngleich seufzend, einen Brief", text)
+        self.assertIn("x-Achse", text)
+        self.assertIn("E-Mail", text)
+
     def test_short_line_with_sentence_end_closes_paragraph_without_indent(self):
         lines = body([
             (0, "Der erste Absatz hat keinen Einzug, aber eine kurze letzte"),

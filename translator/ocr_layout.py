@@ -376,12 +376,25 @@ def _ends_hyphen(text: str) -> bool:
     return len(text) >= 2 and text[-1] in "-‐" and text[-2].isalpha()
 
 
+def _misread_capital(text: str, line: str) -> bool:
+    """„seuf-“ + „Zend“: Der Wortteil vor dem Strich ist klein (mindestens zwei Buchstaben), die Zeile beginnt groß und klein weiter –
+    die Erkennung hat einen Kleinbuchstaben groß gelesen (z/Z, s/S, w/W sehen gleich aus). Echte Bindestrichwörter haben
+    einen großen ersten Teil („One-Night-Stand“) oder sind ein einzelner Buchstabe („x-Achse“)."""
+    part = re.split(r"[\s\-‐»«„“\"'(]", text[:-1])[-1]
+    return (len(part) >= 2 and part.isalpha() and part.islower()
+            and len(line) >= 2 and line[0].isupper() and line[1].islower())
+
+
 def _join(text: str, line: str) -> str:
-    """Zeile anhängen; „golde-“ + „nen“ = „goldenen“, „One-Night-“ + „Stand“ behält den Bindestrich."""
+    """Zeile anhängen; „golde-“ + „nen“ = „goldenen“, „One-Night-“ + „Stand“ behält den Bindestrich, „seuf-“ + „Zend“ = „seufzend“."""
     if not text:
         return line
     if _ends_hyphen(text):
-        return text[:-1] + line if line[:1].islower() else text + line
+        if line[:1].islower():
+            return text[:-1] + line
+        if _misread_capital(text, line):
+            return text[:-1] + line[0].lower() + line[1:]
+        return text + line
     return text + " " + line
 
 
