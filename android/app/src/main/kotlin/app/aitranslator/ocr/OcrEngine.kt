@@ -248,9 +248,38 @@ class OcrEngine(
             } while (iterator.next(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE))
         } finally {
             iterator.delete()
+        }
+        try {
+            if (region == null) rereadDigits(api, lines, w, h, factor)
+        } finally {
             api.clear()
         }
         return lines
+    }
+
+    /**
+     * Zeilen mit Ziffern einzeln nachlesen (Bild ist noch gesetzt): Tesseract4Android liest im Seitenzusammenhang „3. Kapitel“
+     * als „5. Kapitel“, als einzelne Zeile richtig (am PC tritt das nicht auf). Übernommen werden nur Ziffern ([OcrLayout.fixDigits]).
+     */
+    private fun rereadDigits(api: TessBaseAPI, lines: List<OcrLine>, w: Int, h: Int, factor: Double) {
+        val candidates = lines.filter { line -> line.text.any { it.isDigit() } }
+        if (candidates.isEmpty()) return
+        api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
+        try {
+            for (line in candidates) {
+                checkCancel()
+                val pad = (line.y1 - line.y0) / factor * 0.25
+                val left = ((line.x0 / factor) - pad).toInt().coerceIn(0, w)
+                val top = ((line.y0 / factor) - pad).toInt().coerceIn(0, h)
+                val right = ((line.x1 / factor) + pad).toInt().coerceIn(0, w)
+                val bottom = ((line.y1 / factor) + pad).toInt().coerceIn(0, h)
+                if (right - left < 8 || bottom - top < 8) continue
+                api.setRectangle(left, top, right - left, bottom - top)
+                OcrLayout.fixDigits(line.text, api.utF8Text.orEmpty())?.let { line.text = it }
+            }
+        } finally {
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
+        }
     }
 
     /** Je Drehung der aktuellen Seite: Wölbung (null = flach) und Auflösung der Messung. */

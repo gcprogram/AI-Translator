@@ -161,6 +161,26 @@ object OcrLayout {
     fun parsePageNumber(text: String): Int? =
         ARABIC.matchEntire(text.trim())?.groupValues?.get(1)?.toInt()?.takeIf { it > 0 }
 
+    /**
+     * Nur Android: Tesseract4Android liest im Seitenzusammenhang (PSM_AUTO) Ziffern manchmal falsch („3. Kapitel“ → „5. Kapitel“),
+     * einzeln gelesen stimmt die Zeile. Übernommen wird aus der einzeln gelesenen Zeile [again] nur, was an derselben Stelle wieder
+     * eine Ziffer ist; alles andere muss gleich sein (sonst wird aus einer Müllzeile anderer Müll). Null = nichts zu ändern.
+     */
+    fun fixDigits(text: String, again: String): String? {
+        val old = text.trim().split(WS_RUN)
+        val new = again.trim().split(WS_RUN)
+        if (old.size != new.size) return null
+        var changed = false
+        for ((a, b) in old.zip(new)) {
+            if (a == b) continue
+            if (a.length != b.length) return null
+            for (i in a.indices) if (a[i] != b[i] && !(a[i].isDigit() && b[i].isDigit())) return null
+            changed = true
+        }
+        return if (changed) new.joinToString(" ") else null
+    }
+    private val WS_RUN = Regex("[\\s\\p{Z}]+")
+
     /** Gedruckte Seitenzahl (arabisch) aus den Zeilen oben oder unten auf der Seite, wie [removePageNumbers] sie findet. */
     fun pageNumber(page: OcrPage): Int? {
         val h = bodyHeight(page.lines)

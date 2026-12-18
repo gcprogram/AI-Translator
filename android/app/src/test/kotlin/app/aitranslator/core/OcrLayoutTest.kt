@@ -55,6 +55,18 @@ class OcrLayoutTest {
     }
 
     @Test
+    fun fixDigitsTakesOnlyDigits() {
+        assertEquals("3. Kapitel", OcrLayout.fixDigits("5. Kapitel", "3. Kapitel"))
+        assertNull(OcrLayout.fixDigits("64", "64"))
+        // Müllzeilen und andere Buchstaben bleiben, wie sie waren
+        assertNull(OcrLayout.fixDigits("000", "O0O@O"))
+        assertNull(OcrLayout.fixDigits("7", "LS"))
+        assertNull(OcrLayout.fixDigits("8 Die anderen Eunuchen", "ru ‘Die anderen Eunuchen"))
+        assertNull(OcrLayout.fixDigits("Seite 5a", "Seite 3b"))
+        assertEquals("im Jahr 1836 und 7", OcrLayout.fixDigits("im Jahr 1856 und 7", " im  Jahr 1836 und 7\n"))
+    }
+
+    @Test
     fun pageNumberFromLines() {
         val body = (0 until 20).map { OcrLine(50.0, 100.0 + 22 * it, 600.0, 120.0 + 22 * it, "Sie befanden sich vor einem Auditorium im Inneren") }
         fun page(extra: List<OcrLine>) = OcrPage((body + extra).toMutableList(), 700.0, 900.0)

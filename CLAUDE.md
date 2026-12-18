@@ -147,7 +147,9 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   vom 02.12. (Reihenfolge bleibt). Kostet ca. 1 s je Bild ohne erkannte Zahl.
   **Android:** Tesseract4Android liest die eng ausgeschnittene „63“ mit `PSM_AUTO`/`PSM_SINGLE_LINE` als „65“ (am PC richtig; Handytest 18.12.: Reihenfolge
   Kapitel, 64, 63, 65) → Ausschnitte mit `PSM_SINGLE_WORD`. Logcat-Zeile „Seitenzahlen […] → Reihenfolge […]“ (Tag `AiTranslatorOcr`/`AiChatOcr`). Dieselbe
-  Schwäche im Fließtext: „3. Kapitel“ kommt auf Android als „5. Kapitel“ (offen). Geprüft im Emulator mit `OcrDeviceTest#recognizesRealPhotosIfPresent`.
+  Schwäche im Fließtext („3. Kapitel“ → „5. Kapitel“; Sauvola-Schwelle half, brachte aber neue Fehler) → Zeilen mit Ziffern werden mit
+  `PSM_SINGLE_LINE` einzeln nachgelesen (`OcrEngine.rereadDigits`), übernommen nur Ziffern an gleicher Stelle, Rest gleich (`OcrLayout.fixDigits`,
+  sonst würden Müllzeilen zu anderem Müll); an den 4 Fotos von `OCR+TEXT` danach nur noch Müll-/Satzzeichen-Abweichungen zum PC, +1 s. Geprüft im Emulator mit `OcrDeviceTest#recognizesRealPhotosIfPresent`.
   **Trennung mit falsch gelesenem Großbuchstaben**: „seuf-“ + „Zend“ → „seufzend“, wenn der Teil vor dem Strich klein ist (≥2 Buchstaben).
   Abläufe: Knopf „Texterkennung (OCR)…“ (Datei oder Bildordner, Sprachen laden, Ergebnis korrigierbar, „Speichern als…“, „Bilder entfernen“, „Übersetzen“);
   „Datei übersetzen…“ fragt bei Dokumenten ohne Text (`check_has_text`) bzw. bei gemischten PDFs (Einstellung `ocr_mixed`, Standard aus = ganzes Dokument
@@ -246,7 +248,7 @@ powershell -File scripts/build_exe.ps1 [-Clean] [-Test] [-NoTessdata]   # dist\A
 ```
 Android (`cd android`, JDK 17, `ANDROID_HOME` gesetzt):
 ```bash
-./gradlew testDebugUnitTest            # 273 JVM-Tests
+./gradlew testDebugUnitTest            # 284 JVM-Tests
 ./gradlew connectedDebugAndroidTest    # 255 Tests auf Emulator/Gerät (zuvor ANDROID_SERIAL setzen); AVD z. B. aitranslator_test (API 36)
 powershell -File scripts\build_apk.ps1 [-Install -Serial <Nr>] [-AllAbis] [-NoNative] [-Clean]   # Windows: Debug-APK (nur arm64), optional installieren
 ```
