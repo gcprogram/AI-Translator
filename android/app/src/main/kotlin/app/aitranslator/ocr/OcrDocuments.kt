@@ -62,6 +62,7 @@ object OcrDocuments {
         progress(names.size, names.size, "Fertig")
         // Fotos geraten beim Zuschneiden oder mit zwei Kameras leicht durcheinander: nach gedruckter Seitenzahl sortieren
         val order = OcrLayout.pageOrder(pages.map { it.number })
+        android.util.Log.i("AiTranslatorOcr", "Seitenzahlen ${names.zip(pages.map { it.number })} → Reihenfolge ${order.map { names[it] }}")
         val views = engine.views.toList().let { v -> if (v.size == order.size) order.map { v[it] } else v }
         return OcrResult(OcrLayout.buildText(order.map { pages[it] }), names.size, engine.detected, views)
     }

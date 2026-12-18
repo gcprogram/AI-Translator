@@ -145,6 +145,9 @@ Der Chat-Teil lebt jetzt in `gcprogram/AI-Chat-MCP`.
   am Ende danach (Kapitelanfang hinter 63 fotografiert, obwohl 64 folgt → 62). Ausreißer (> 3×Bildzahl+5 vom Median, z. B. „76“ aus einem Inhaltsverzeichnis) zählen nicht;
   unter zwei Zahlen bleibt die Dateireihenfolge. Seitenbilder der Prüfansicht werden mitsortiert. Geprüft an `OCR+TEXT` (63/64/65 gefunden, Kapitelseite davor) und den Fotos
   vom 02.12. (Reihenfolge bleibt). Kostet ca. 1 s je Bild ohne erkannte Zahl.
+  **Android:** Tesseract4Android liest die eng ausgeschnittene „63“ mit `PSM_AUTO`/`PSM_SINGLE_LINE` als „65“ (am PC richtig; Handytest 18.12.: Reihenfolge
+  Kapitel, 64, 63, 65) → Ausschnitte mit `PSM_SINGLE_WORD`. Logcat-Zeile „Seitenzahlen […] → Reihenfolge […]“ (Tag `AiTranslatorOcr`/`AiChatOcr`). Dieselbe
+  Schwäche im Fließtext: „3. Kapitel“ kommt auf Android als „5. Kapitel“ (offen). Geprüft im Emulator mit `OcrDeviceTest#recognizesRealPhotosIfPresent`.
   **Trennung mit falsch gelesenem Großbuchstaben**: „seuf-“ + „Zend“ → „seufzend“, wenn der Teil vor dem Strich klein ist (≥2 Buchstaben).
   Abläufe: Knopf „Texterkennung (OCR)…“ (Datei oder Bildordner, Sprachen laden, Ergebnis korrigierbar, „Speichern als…“, „Bilder entfernen“, „Übersetzen“);
   „Datei übersetzen…“ fragt bei Dokumenten ohne Text (`check_has_text`) bzw. bei gemischten PDFs (Einstellung `ocr_mixed`, Standard aus = ganzes Dokument

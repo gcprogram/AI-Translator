@@ -288,17 +288,23 @@ class OcrEngine(
         val gray = straighten(OcrImage.normalizeBackground(grayOf(bitmap), w, h, dpi), w, h, rotation, dpi)
         bitmap.recycle()
         val api = tess()
-        for (relative in listOf(true, false)) {
-            for (crop in OcrImage.pageNumberBoxes(gray, w, h, dpi, relative)) {
-                checkCancel()
-                api.setVariable("user_defined_dpi", dpi.toString())
-                api.setImage(crop.pixels, crop.width, crop.height, 1, crop.width)
-                val text = api.utF8Text.orEmpty()
-                api.clear()
-                OcrLayout.parsePageNumber(text)?.let { return it }
+        // als ein Wort lesen: mit der Seitenaufteilung (PSM_AUTO) liest Tesseract4Android eine klare „63“ als „65“ (am PC nicht)
+        api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_WORD
+        try {
+            for (relative in listOf(true, false)) {
+                for (crop in OcrImage.pageNumberBoxes(gray, w, h, dpi, relative)) {
+                    checkCancel()
+                    api.setVariable("user_defined_dpi", dpi.toString())
+                    api.setImage(crop.pixels, crop.width, crop.height, 1, crop.width)
+                    val text = api.utF8Text.orEmpty()
+                    api.clear()
+                    OcrLayout.parsePageNumber(text)?.let { return it }
+                }
             }
+            return null
+        } finally {
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_AUTO
         }
-        return null
     }
 
     private fun score(lines: List<OcrLine>) = OcrImage.orientationScore(lines.map { it.text }, words)
