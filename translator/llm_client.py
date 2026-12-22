@@ -18,7 +18,10 @@ import requests.certs
 def thinking_switch(model: str) -> bool:
     """Qwen3.5 und neuer (z. B. über den llm-server): das Nachdenken ist eingeschaltet, kostet bei der Übersetzung nur Zeit und Token
     und lässt sich nur über `chat_template_kwargs` abschalten ("/no_think" wird ignoriert)."""
-    return bool(re.search(r"qwen-?(3\.\d|[4-9])", model.lower()))
+    m = model.lower()
+    # Qwen3 (ohne .5) denkt ebenfalls von sich aus (Qwen3-14B: leere Antwort); "Instruct"/"Coder" nie, bei "Thinking" ist es fest eingebaut
+    old_qwen3 = re.search(r"qwen-?3(?![.\d])", m) and not any(w in m for w in ("instruct", "thinking", "coder"))
+    return bool(re.search(r"qwen-?(3\.\d|[4-9]|14b)", m) or old_qwen3)
 
 
 def tls_message(exc: BaseException, url: str) -> str | None:

@@ -33,8 +33,8 @@ class OllamaServerTest {
 
     @Test
     fun thinkingIsSwitchedOffOnlyForNewQwen() {
-        for (model in listOf("OpenVINO/Qwen3.5-9B-int4-ov", "qwen3.5:9b", "qwen4b")) assertTrue(model, thinkingSwitch(model))
-        for (model in listOf("qwen3:8b", "OpenVINO/Qwen3-8B-int4-ov", "translategemma:12b", "google.translategemma-4b-it"))
+        for (model in listOf("OpenVINO/Qwen3.5-9B-int4-ov", "qwen3.5:9b", "qwen4b", "qwen3", "OpenVINO/Qwen3-14B-int4-ov", "qwen3:8b", "qwen14b")) assertTrue(model, thinkingSwitch(model))
+        for (model in listOf("qwen3-4b-instruct-2507", "Qwen3-Coder-30B", "translategemma:12b", "google.translategemma-4b-it"))
             assertFalse(model, thinkingSwitch(model))
     }
 }

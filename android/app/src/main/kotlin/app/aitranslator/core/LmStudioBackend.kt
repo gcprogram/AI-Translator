@@ -30,10 +30,13 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
-private val NEW_QWEN = Regex("qwen-?(3\\.\\d|[4-9])")
+private val NEW_QWEN = Regex("qwen-?(3\\.\\d|[4-9]|14b)")
+/** Qwen3 (ohne .5): denkt ebenfalls von sich aus; "Instruct" und "Coder" nie, bei "Thinking" ist es fest eingebaut. */
+private val QWEN3 = Regex("qwen-?3(?![.\\d])")
+private val QWEN3_FIXED = listOf("instruct", "thinking", "coder")
 
 /** Qwen3.5 und neuer: das Nachdenken ist eingeschaltet, kostet bei der Übersetzung nur Zeit und Token und lässt sich nur über `chat_template_kwargs` abschalten. */
-internal fun thinkingSwitch(model: String): Boolean = NEW_QWEN.containsMatchIn(model.lowercase())
+internal fun thinkingSwitch(model: String): Boolean = model.lowercase().let { m -> NEW_QWEN.containsMatchIn(m) || (QWEN3.containsMatchIn(m) && QWEN3_FIXED.none { it in m }) }
 
 /** HTTP-Client für den Server: bei eingetragener eigener CA (llm-ca.crt) vertraut er nur ihr, sonst den Zertifikaten des Systems. */
 fun serverClient(caPem: String): OkHttpClient = OwnCa.apply(OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS), caPem).build()

@@ -53,13 +53,13 @@ class ChatModeTest(unittest.TestCase):
 
 class ThinkingTest(unittest.TestCase):
     def test_switch_only_for_new_qwen(self):
-        for model in ("OpenVINO/Qwen3.5-9B-int4-ov", "qwen3.5:9b", "qwen4b"):
+        for model in ("OpenVINO/Qwen3.5-9B-int4-ov", "qwen3.5:9b", "qwen4b", "qwen3", "OpenVINO/Qwen3-14B-int4-ov", "qwen3:8b", "qwen14b"):
             self.assertTrue(thinking_switch(model), model)
-        for model in ("qwen3:8b", "OpenVINO/Qwen3-8B-int4-ov", "translategemma:12b", "google.translategemma-4b-it"):
+        for model in ("qwen3-4b-instruct-2507", "Qwen3-Coder-30B", "translategemma:12b", "google.translategemma-4b-it"):
             self.assertFalse(thinking_switch(model), model)
 
     def test_chat_payload_carries_the_switch(self):
-        for model, expected in (("OpenVINO/Qwen3.5-9B-int4-ov", {"enable_thinking": False}), ("qwen3:8b", None)):
+        for model, expected in (("OpenVINO/Qwen3.5-9B-int4-ov", {"enable_thinking": False}), ("qwen3:8b", {"enable_thinking": False}), ("translategemma:12b", None)):
             client = LLMClient("http://x")
             with mock.patch.object(client, "_completion", return_value=Completion("ok", "stop")) as completion:
                 client.chat(model, [{"role": "user", "content": "hi"}], max_tokens=10)
