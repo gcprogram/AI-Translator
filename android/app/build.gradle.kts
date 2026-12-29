@@ -35,6 +35,9 @@ android {
         }
     }
 
+    // Gemeinsamer Signaturschlüssel aller Apps (nicht im Git): Fehlt er, bricht der Build ab, statt still einen neuen zu erzeugen, mit dem
+    // das Handy keine Updates mehr annimmt. Builds, die nicht aufs Handy kommen: -PtemporaryKey
+    if (!project.hasProperty("temporaryKey")) signingConfigs.getByName("debug") { storeFile = rootProject.file("../../Android_Signaturschluessel/debug.keystore") }
     buildTypes {
         release {
             isMinifyEnabled = false
